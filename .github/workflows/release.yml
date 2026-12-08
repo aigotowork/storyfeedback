@@ -1,0 +1,51 @@
+name: GitHub Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify version tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node -e 'if(process.env.TAG !== "v" + require("./package.json").version) process.exit(1)'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      - name: Smoke-test standalone CLI without dependencies
+        run: |
+          directory="$(mktemp -d)"
+          cp dist/storyfeedback.cjs "$directory/storyfeedback.cjs"
+          cd "$directory"
+          node storyfeedback.cjs usage > usage.md
+          node storyfeedback.cjs config set url http://127.0.0.1:6006
+          node storyfeedback.cjs config get url
+      - name: Prepare release assets
+        run: |
+          mkdir release
+          cp dist/storyfeedback.cjs release/storyfeedback.cjs
+          npm pack --pack-destination release
+          cd release
+          sha256sum storyfeedback.cjs storyfeedback-*.tgz > SHA256SUMS
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" release/* --verify-tag --generate-notes

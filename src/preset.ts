@@ -1,0 +1,57 @@
+// Node-side preset: collection storage over Storybook's server channel. The MCP endpoint is added here too.
+import { isAbsolute, join, resolve } from 'node:path';
+
+import type { Options } from 'storybook/internal/types';
+
+import type { ChannelLike } from './channel';
+import { registerCollectionChannel } from './server/collection-channel';
+import { collectionEntryPresets } from './server/collection-index';
+import { getCollectionStore } from './server/collection-store';
+import { type DevServerApp, registerStoryfeedbackMcp } from './server/mcp/dev-server';
+
+/** Addon options, set in `.storybook/main` as `{ name: 'storyfeedback', options: { collectionDir } }`. */
+export interface StoryfeedbackAddonOptions {
+  /** Where collection files live. Relative paths resolve against the project root. Default `<configDir>/collections`. */
+  collectionDir?: string;
+}
+
+/** The collection directory for these preset options. */
+export function collectionDirFor(options: Pick<Options, 'configDir'> & StoryfeedbackAddonOptions): string {
+  if (options.collectionDir) {
+    return isAbsolute(options.collectionDir) ? options.collectionDir : resolve(process.cwd(), options.collectionDir);
+  }
+  return join(resolve(options.configDir), 'collections');
+}
+
+// Same hook Storybook's core features (save story, create story, open in editor) use; dev server only.
+export const experimental_serverChannel = async <C extends ChannelLike>(
+  channel: C,
+  options: Options & StoryfeedbackAddonOptions,
+): Promise<C> => {
+  const store = getCollectionStore({ dir: collectionDirFor(options) });
+  try {
+    await store.watch();
+  } catch (error) {
+    console.error(
+      `[addon-storyfeedback] cannot watch ${store.dir}; edits made outside Storybook will not show until reload`,
+      error,
+    );
+  }
+  registerCollectionChannel(channel, store);
+  return channel;
+};
+
+// MCP endpoint for coding agents: served by this dev server and backed by the same store.
+export const experimental_devServer = async <A extends DevServerApp>(
+  app: A,
+  options: Options & StoryfeedbackAddonOptions,
+): Promise<A> => {
+  await registerStoryfeedbackMcp(app, options, { dir: collectionDirFor(options) });
+  return app;
+};
+
+// Collections as sidebar entries: one "Collections" entry per collection file, dev server only.
+// `tags` keeps the collection tags out of the sidebar's tag filter.
+export const { stories, experimental_indexers, viteFinal, tags } = collectionEntryPresets<
+  Options & StoryfeedbackAddonOptions
+>(collectionDirFor);

@@ -1,0 +1,14 @@
+dist/
+node_modules/
+storybook-static/
+build-storybook.log
+.DS_Store
+.env
+.eslintcache
+.impeccable/
+.local/
+release/
+*.tgz
+
+# Temporary Storybook configs and collections used by checks
+.sb-*/

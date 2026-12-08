@@ -1,0 +1,958 @@
+import { StoryfeedbackService } from '../../application/service';
+import { StoryfeedbackError } from '../../contracts/errors';
+import { operations, type OperationOutput } from '../../contracts/operations';
+import { collectionDetailsSchema, collectionOverviewSchema, threadSummarySchema } from '../../contracts/review';
+/**
+ * The MCP server a coding agent talks to. With it the agent builds and edits collections (ordered lists
+ * of stories the user asked for, each with an optional note), starts discussions with the user and
+ * works through the user's threads: reply, resolve, reopen. Every tool goes through the shared
+ * collection store, so writes take the store's per-collection locks and reach an open collection page
+ * through its change events. Threads and replies the agent writes are always authored `agent`.
+ */
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod';
+import { registerContractTools } from './contract-tools';
+
+import {
+  type Anchor,
+  type CollectionFile,
+  MAX_MESSAGE_LENGTH,
+  MAX_VIEWPORT_WIDTH,
+  MIN_VIEWPORT_WIDTH,
+  type Position,
+  type ViewportChoice,
+  elementTargetSchema,
+  itemNoteSchema,
+  positionSchema,
+} from '../../collection-file';
+import { collectionStoryId } from '../../collection-entry';
+import { parseViewportInput, viewportSize } from '../../viewports';
+import { readingOrder } from '../../collection-page/canvas/canvas-geometry';
+import type { CollectionStore } from '../collection-store';
+import {
+  arrangementOf,
+  type FormatContext,
+  type StoryInfo,
+  type StoryLookup,
+  summarizeCollection,
+  summarizeOverview,
+  summarizeThread,
+} from './format';
+
+const MCP_SERVER_NAME = 'storyfeedback';
+/** The name people read (MCP clients show `title` in place of `name` when they have one). */
+const MCP_SERVER_TITLE = 'Storyfeedback';
+
+/** The stories in Storybook's index (not docs entries or collections), by story id. */
+export type StoryIndex = Readonly<Record<string, StoryInfo>>;
+
+/** Reads the current story index. Called at most once per tool call. */
+export type StoryIndexSource = () => Promise<StoryIndex>;
+
+export interface StoryfeedbackMcpServerOptions {
+  store: CollectionStore;
+  /**
+   * The story index. Adds title and story file to results, and is how new stories are checked.
+   * Without it (or when it fails) those fields are left out and tools that add stories refuse.
+   */
+  stories?: StoryIndexSource;
+  /** Origin of the Storybook the agent reached, e.g. `http://localhost:6006`, for collection links. */
+  baseUrl?: string;
+  /**
+   * Resolves once Storybook's index lists the collection (or a short timeout passes), so the link
+   * `create_collection` returns opens the new collection straight away. Without it, `create_collection` returns
+   * as soon as the file is written.
+   */
+  waitForCollection?: (collectionId: string) => Promise<unknown>;
+  version?: string;
+}
+
+const INSTRUCTIONS = `This server is Storyfeedback (storyfeedback). It builds and edits the story collections of a running Storybook and carries the discussion threads on them.
+A collection is a named, ordered list of stories, each with an optional note. The collection page shows every story full size on a canvas the user pans and zooms. Each story sits at its own position, or, without one, is laid out in the collection's arrangement ("grid", "rows" or "columns", in list order; the "view" input and the "arrangement" result). People and agents discuss the stories in threads pinned to a DOM element, a whole story or the collection as a whole.
+
+Build a collection when the user asks to see stories together ("put every Button state in a collection", "show me the checkout flow"):
+1. find_stories to get story ids (search by component, story name or file); every id you add must be in Storybook's index.
+2. create_collection with a name, an optional description, the stories in the order to show them, and a short note on any story that needs one (what to look at). Or add_stories to an existing collection.
+3. Give the user the "url" from the result: that link opens the collection in Storybook.
+Edit with add_stories, remove_story, set_story_note, reorder_stories and update_collection (name, description, view, viewport).
+
+Layout: update_collection { view: "grid" | "rows" | "columns" } arranges the stories, as the page's Arrange menu does: it puts the list in reading order (placed stories top to bottom, then left to right, then the others in list order), removes every story's position, so all of them are laid out in that arrangement in that order (to choose the order yourself, clear the positions with set_story_positions and use reorder_stories first). set_story_positions places stories on the canvas ({ itemId, position: { x, y } }: the top-left corner of the story's frame, in pixels at 100% zoom; null lets the page place it). Stories without a position are laid out in the arrangement below the placed ones. Each story is full size at its viewport's width (480px wide when no viewport applies) and its own height, so leave room between them.
+
+Viewports: stories render at their own Storybook viewport when they set one. update_collection { viewport } sets one for every other story (a viewport name from the project's Storybook viewport list, or a width in pixels; null = the default, 480px wide), and set_story_viewport sets one for a single story, ahead of its own. update_collection { viewport, applyToAll: true } also clears every story's set_story_viewport choice in the same write, so the viewport reaches every story except those whose story file sets one (this is what the collection toolbar's viewport menu does). Use them when the user wants stories at a device size or a breakpoint.
+
+Ask the user something about a story or an element: start_thread anchored to the story ({ type: "story", itemId }) or an element ({ type: "element", itemId, target: { selector, ... } }). The user answers in the thread on the collection page. An element thread is pinned only to the one element its selector matches: check location.match with list_threads once the collection is open (matched, ambiguous with the number of matches, missing, or unchecked), and if it is not "matched", start a new thread with a more specific selector.
+
+Work through feedback: list_threads with waitingOn "agent" (open threads whose last message is from the user) → find the code from each thread's location (storyFile, storyId, selector, html, text, role/name, context) → fix it → reply_to_thread to say what changed → resolve_thread when done. waitingOn "user" lists the threads where you are waiting for an answer.
+
+Item ids (itemId) identify a story in one collection; the same story can be in several collections. What you write is marked as written by the agent and appears on an open collection page immediately.`;
+
+const collectionId = operations.removeItem.input.shape.collectionId.describe(
+  'Collection id from list_collections or create_collection, e.g. "design-review".',
+);
+const shortId = operations.removeItem.input.shape.itemId;
+const itemIdInput = shortId.describe('Item id of a story in this collection (stories[].itemId from get_collection).');
+const threadIdInput = shortId.describe('Thread id from list_threads or get_collection.');
+const body = operations.addMessage.input.shape.message.shape.body;
+const viewportInput = z
+  .union([z.string().min(1).max(100), z.number()])
+  .describe(
+    `A viewport from the project's Storybook viewport list, by key or name (e.g. "mobile1" or "Small mobile"), or a custom width in pixels (${MIN_VIEWPORT_WIDTH}–${MAX_VIEWPORT_WIDTH}). Unknown names are rejected with the valid ones.`,
+  );
+const MAX_STORIES_PER_CALL = 200;
+const positionInput = positionSchema.describe(
+  'Where the story sits on the canvas: the top-left corner of its frame, { x, y } in whole pixels at 100% zoom (may be negative). Omit to let the page lay it out in the arrangement, below the placed stories.',
+);
+
+const storyInput = z.union([
+  z.string().min(1).max(500).describe('A story id.'),
+  z.object({
+    storyId: z.string().min(1).max(500).describe('Story id, e.g. "example-button--primary" (from find_stories).'),
+    note: itemNoteSchema
+      .optional()
+      .describe('Short note shown with the story, e.g. what to look at. Max 500 characters.'),
+    viewport: viewportInput
+      .optional()
+      .describe(
+        "This story's viewport, ahead of its own: a viewport key or name, or a width in pixels. The valid names are listed in set_story_viewport's viewport input.",
+      ),
+    position: positionInput.optional(),
+  }),
+]);
+const storiesInput = z
+  .array(storyInput)
+  .max(MAX_STORIES_PER_CALL)
+  .describe('Stories in the order to show them: story ids, or { storyId, note } to add a note.');
+type StoryInput = z.infer<typeof storyInput>;
+
+const elementAnchorInput = z
+  .object({
+    type: z.literal('element'),
+    itemId: itemIdInput,
+    target: elementTargetSchema
+      .extend({
+        storyId: z.string().min(1).optional(),
+        title: z.string().min(1).optional(),
+        importPath: z.string().min(1).optional(),
+        html: z.string().max(2000).optional(),
+        text: z.string().max(2000).optional(),
+      })
+      .omit({ lookAlikes: true })
+      .describe(
+        'The element: a CSS selector relative to the story root that matches exactly it, plus what you know of its html, text, role and accessible name. A selector alone is enough when it matches exactly one element: the collection page pins the thread there and fills in the rest. With several matches (or none) the thread is pinned to no element and shows on its story. The collection page cannot be checked from here: once the collection is open, check the thread\'s location.match with list_threads or get_collection, and if it is "ambiguous" (location.match.matches elements) or "missing", start a new thread with a selector that matches only the element you mean (add a class, attribute, :nth-child or a parent). Copy the whole location of an existing element thread to pin to the same element. storyId, title and importPath default to the item\'s story.',
+      ),
+  })
+  .describe('Pin to one DOM element inside a story.');
+const storyAnchorInput = z
+  .object({
+    type: z.literal('story'),
+    itemId: itemIdInput,
+    x: z.number().nonnegative().optional().describe("Offset from the story's left edge; give with y."),
+    y: z.number().nonnegative().optional().describe("Offset from the story's top edge; give with x."),
+  })
+  .describe('Pin to a whole story (a question or remark about the story, not one element).');
+const collectionAnchorInput = z
+  .object({ type: z.literal('collection') })
+  .describe('About the collection as a whole, not one story (e.g. what the collection is missing).');
+const sameAsAnchorInput = z
+  .object({ type: z.literal('sameAs'), threadId: threadIdInput.describe('An existing thread in this collection.') })
+  .describe('Pin to the same place as an existing thread (same element, story or the collection as a whole).');
+
+const anchorInput = z.discriminatedUnion('type', [
+  elementAnchorInput,
+  storyAnchorInput,
+  collectionAnchorInput,
+  sameAsAnchorInput,
+]);
+type AnchorInput = z.infer<typeof anchorInput>;
+
+class ToolInputError extends Error {}
+
+/** The story index for one tool call. `available` is false when there is none or it could not be read. */
+interface IndexSnapshot {
+  lookup: StoryLookup;
+  entries: StoryIndex;
+  available: boolean;
+}
+
+/** Creates an MCP server with every collection tool registered. One server per HTTP request (stateless). */
+export function createStoryfeedbackMcpServer({
+  store,
+  stories,
+  baseUrl,
+  waitForCollection,
+  version = '0.0.0',
+}: StoryfeedbackMcpServerOptions): McpServer {
+  const server = new McpServer(
+    { name: MCP_SERVER_NAME, title: MCP_SERVER_TITLE, version },
+    { instructions: INSTRUCTIONS },
+  );
+  registerContractTools(server, store);
+  const service = new StoryfeedbackService(store, store);
+
+  server.registerTool(
+    'get_comment_screenshot',
+    {
+      title: 'Read comment screenshot',
+      outputSchema: operations.getScreenshot.output,
+      description:
+        'Returns a comment screenshot as an MCP image, with its numbered marker positions. Use the stable thread/message IDs from list_threads. Omit messageId for the first message.',
+      inputSchema: operations.getScreenshot.input,
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ collectionId, threadId, messageId, sourceIndex }) => {
+      let source: OperationOutput<'getScreenshot'>;
+      try {
+        source = await service.execute('getScreenshot', { collectionId, threadId, messageId, sourceIndex });
+        if (source.asset.location.type === 'remote') {
+          return {
+            content: [{ type: 'text' as const, text: JSON.stringify(source) }],
+            structuredContent: { ...source },
+          };
+        }
+        return {
+          structuredContent: { ...source },
+          content: [
+            {
+              type: 'text' as const,
+              text: JSON.stringify({
+                width: source.width,
+                height: source.height,
+                capturedAt: source.capturedAt,
+                markers: source.markers,
+              }),
+            },
+            {
+              type: 'image' as const,
+              mimeType: 'image/png',
+              data: Buffer.from(await store.assets.read(source.asset.id)).toString('base64'),
+            },
+          ],
+        };
+      } catch (error) {
+        return run(async () => {
+          throw error;
+        });
+      }
+    },
+  );
+
+  const readIndex = async (): Promise<IndexSnapshot> => {
+    let entries: StoryIndex | undefined;
+    try {
+      entries = stories ? await stories() : undefined;
+    } catch (error) {
+      console.error('[addon-storyfeedback] MCP: could not read the story index', error);
+    }
+    const known = entries ?? {};
+    return { lookup: (id) => (Object.hasOwn(known, id) ? known[id] : undefined), entries: known, available: !!entries };
+  };
+  const collectionUrl = (id: string) => `${(baseUrl ?? '').replace(/\/+$/, '')}/?path=/story/${collectionStoryId(id)}`;
+  const matchOf = (collectionId: string, threadId: string) => store.threadMatch(collectionId, threadId);
+  const contextFor = (index: IndexSnapshot): FormatContext => ({
+    lookup: index.lookup,
+    indexAvailable: index.available,
+    collectionUrl,
+    matchOf,
+  });
+  const overview = async (collection: CollectionFile, index?: IndexSnapshot) =>
+    collectionOverviewSchema.parse(summarizeOverview(collection, contextFor(index ?? (await readIndex()))));
+  /** The agent's viewport input as a stored choice, checked against the project's viewport list. */
+  const toViewport = (input: string | number): ViewportChoice => {
+    const { options, known } = store.viewportOptions();
+    try {
+      return parseViewportInput(input, options, { min: MIN_VIEWPORT_WIDTH, max: MAX_VIEWPORT_WIDTH });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new ToolInputError(
+        known
+          ? message
+          : `${message}. (Checked against Storybook's default viewports: no collection page has reported this project's own list since Storybook started. If the project configures its own viewports, open any collection in Storybook and try again.)`,
+      );
+    }
+  };
+  /**
+   * The viewports a tool input accepts, as of when the agent lists the tools (one server per
+   * request): the list a collection page last reported, else Storybook's defaults, which it says.
+   */
+  const viewportChoices = () => {
+    const { options, known } = store.viewportOptions();
+    const list = options.map((option) => `"${option.key}" (${option.name}, ${viewportSize(option)})`).join(', ');
+    return `Viewports: ${list}, or a width in pixels (${MIN_VIEWPORT_WIDTH}–${MAX_VIEWPORT_WIDTH}). ${
+      known
+        ? "This is the project's Storybook viewport list; viewports without a pixel width (such as 100%) are left out."
+        : "This is Storybook's default list: no collection page has reported this project's own list since Storybook started (open any collection to report it)."
+    }`;
+  };
+  const threadResult = async (thread: CollectionFile['threads'][number], collection: CollectionFile) => ({
+    ...threadSummarySchema.parse(summarizeThread(thread, collection, (await readIndex()).lookup, matchOf)),
+    url: collectionUrl(collection.id),
+  });
+
+  // ---------------------------------------------------------------------------------------------
+  // Reading
+  // ---------------------------------------------------------------------------------------------
+
+  server.registerTool(
+    'list_collections',
+    {
+      title: 'List collections',
+      outputSchema: z.object({
+        collections: z.array(
+          z.object({
+            collectionId: z.string(),
+            name: z.string(),
+            arrangement: operations.create.input.shape.view.unwrap(),
+            url: z.string(),
+            createdAt: z.string(),
+            updatedAt: z.string(),
+            storyCount: z.number(),
+            threadCount: z.number(),
+            openThreadCount: z.number(),
+          }),
+        ),
+        invalid: operations.list.output.shape.invalid.optional(),
+      }),
+      description:
+        'Lists every collection in this Storybook: id, name, arrangement, link (url), story count and open/total thread counts. Files in the collection directory that are not valid collections are listed under "invalid" with the reasons.',
+      inputSchema: {},
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    () =>
+      run(async () => {
+        const listing = await service.execute('list', undefined);
+        return {
+          collections: listing.collections.map(
+            ({ id, name, view, createdAt, updatedAt, itemCount, threadCount, openThreadCount }) => ({
+              collectionId: id,
+              name,
+              arrangement: arrangementOf(view),
+              url: collectionUrl(id),
+              createdAt,
+              updatedAt,
+              storyCount: itemCount,
+              threadCount,
+              openThreadCount,
+            }),
+          ),
+          ...(listing.invalid.length ? { invalid: listing.invalid } : {}),
+        };
+      }),
+  );
+
+  server.registerTool(
+    'get_collection',
+    {
+      title: 'Get a collection',
+      description:
+        "Returns one collection: name, description, arrangement, viewport, link (url), its stories in order (item id, story id, title, story file, note, viewport, position), and every thread with its location, replies and who spoke last. An element thread's location.match says whether the collection page found its element (matched, ambiguous with the number of matches, missing, or unchecked), as for list_threads.",
+      inputSchema: z.object({ collectionId: operations.get.input.shape.id }),
+      outputSchema: collectionDetailsSchema,
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    ({ collectionId: id }) =>
+      run(async () => {
+        const collection = await service.execute('get', { id });
+        return collectionDetailsSchema.parse(summarizeCollection(collection, contextFor(await readIndex())));
+      }),
+  );
+
+  server.registerTool(
+    'find_stories',
+    {
+      title: 'Find stories',
+      outputSchema: z.object({
+        count: z.number(),
+        truncated: z.literal(true).optional(),
+        stories: z.array(
+          z.object({ storyId: z.string(), title: z.string(), storyName: z.string(), storyFile: z.string() }),
+        ),
+      }),
+      description:
+        "Searches Storybook's story index for stories to put in a collection. Every word of the query must appear in the story id, component title, story name or story file (case-insensitive). Returns story ids with title, story name and story file, in index order.",
+      inputSchema: {
+        query: z
+          .string()
+          .max(200)
+          .describe('Words to match, e.g. "button", "header logged", "src/checkout". Empty lists every story.'),
+        limit: z.number().int().min(1).max(500).optional().describe('Most results to return. Default 50.'),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    ({ query, limit = 50 }) =>
+      run(async () => {
+        const index = await readIndex();
+        if (!index.available) throw indexUnavailable();
+        const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+        const matches = Object.entries(index.entries).filter(([id, story]) => {
+          const haystack = `${id} ${story.title} ${story.name} ${story.importPath}`.toLowerCase();
+          return words.every((word) => haystack.includes(word));
+        });
+        return {
+          count: matches.length,
+          ...(matches.length > limit ? { truncated: true } : {}),
+          stories: matches.slice(0, limit).map(([storyId, story]) => ({
+            storyId,
+            title: story.title,
+            storyName: story.name,
+            storyFile: story.importPath,
+          })),
+        };
+      }),
+  );
+
+  // ---------------------------------------------------------------------------------------------
+  // Building collections
+  // ---------------------------------------------------------------------------------------------
+
+  server.registerTool(
+    'create_collection',
+    {
+      title: 'Create a collection',
+      outputSchema: collectionOverviewSchema,
+      description:
+        'Creates a collection from the stories the user asked for, in order, each with an optional note. Every story id must be in Storybook\'s index (find_stories); unknown ids are named and nothing is created. The id is made from the name (with "-2", "-3"… if taken) unless given. Returns the collection with its link (url): give it to the user.',
+      inputSchema: {
+        name: operations.create.input.shape.name.describe('Display name, e.g. "Checkout flow".'),
+        description: operations.create.input.shape.description.describe(
+          'What the collection is for, shown at the top of the page. Max 2000 characters.',
+        ),
+        view: operations.create.input.shape.view.describe(
+          'How stories without a position are laid out on the canvas: "grid", "rows" or "columns".',
+        ),
+        id: operations.create.input.shape.id.describe(
+          'Collection id (lowercase slug). Omit to derive it from the name.',
+        ),
+        viewport: viewportInput
+          .optional()
+          .describe(
+            `The viewport for every story that does not set its own. Omit for the default (480px wide). ${viewportChoices()}`,
+          ),
+        stories: storiesInput.optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    ({ name, description, view, id, viewport, stories: input = [] }) =>
+      run(async () => {
+        const index = await readIndex();
+        const items = checkStories(input, index, toViewport);
+        const collectionViewport = viewport === undefined ? undefined : toViewport(viewport);
+        const collection = await service.execute('create', {
+          name,
+          description,
+          view,
+          id,
+          viewport: collectionViewport,
+          items,
+        });
+        await waitForCollection?.(collection.id);
+        return overview(collection, index);
+      }),
+  );
+
+  server.registerTool(
+    'add_stories',
+    {
+      title: 'Add stories to a collection',
+      outputSchema: collectionOverviewSchema.extend({
+        addedItemIds: z.array(z.string()),
+        alreadyInCollection: z.array(z.string()).optional(),
+      }),
+      description:
+        "Adds stories to a collection, at the end or at index (0 = first), in the given order, each with an optional note. Every story id must be in Storybook's index; unknown ids are named and nothing is added. A story can be in a collection more than once; stories already there are listed under alreadyInCollection. Returns the collection with the new item ids under addedItemIds.",
+      inputSchema: {
+        collectionId,
+        stories: storiesInput.min(1),
+        index: operations.addItems.input.shape.index.describe('Position to insert at. Omit to add at the end.'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    ({ collectionId: id, stories: input, index: at }) =>
+      run(async () => {
+        const index = await readIndex();
+        const items = checkStories(input, index, toViewport);
+        const existing = new Set((await service.execute('get', { id })).items.map((item) => item.storyId));
+        const { collection: collection, items: added } = await service.execute('addItems', {
+          collectionId: id,
+          items,
+          index: at,
+        });
+        const already = [...new Set(items.map((item) => item.storyId).filter((storyId) => existing.has(storyId)))];
+        return {
+          ...(await overview(collection, index)),
+          addedItemIds: added.map((item) => item.id),
+          ...(already.length ? { alreadyInCollection: already } : {}),
+        };
+      }),
+  );
+
+  server.registerTool(
+    'remove_story',
+    {
+      title: 'Remove a story from a collection',
+      outputSchema: collectionOverviewSchema.extend({
+        removed: z.object({ itemId: z.string(), storyId: z.string() }),
+        threadsAboutRemovedStory: z.array(z.string()).optional(),
+      }),
+      description:
+        'Removes one story (by item id) from a collection. Threads about it are kept; their locations still name the story and say it is no longer in the collection. Returns the collection.',
+      inputSchema: operations.removeItem.input,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    },
+    ({ collectionId: id, itemId }) =>
+      run(async () => {
+        const { collection: collection, item } = await service.execute('removeItem', { collectionId: id, itemId });
+        const threads = collection.threads.filter((t) => t.anchor.type !== 'collection' && t.anchor.itemId === itemId);
+        return {
+          ...(await overview(collection)),
+          removed: { itemId: item.id, storyId: item.storyId },
+          ...(threads.length ? { threadsAboutRemovedStory: threads.map((t) => t.id) } : {}),
+        };
+      }),
+  );
+
+  server.registerTool(
+    'set_story_note',
+    {
+      title: "Set a story's note",
+      outputSchema: collectionOverviewSchema,
+      description:
+        'Sets the note shown with one story in a collection (what to look at, why it is there), or removes it with null or an empty string. Max 500 characters. Returns the collection.',
+      inputSchema: operations.setItemNote.input,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    ({ collectionId: id, itemId, note }) =>
+      run(async () => overview((await service.execute('setItemNote', { collectionId: id, itemId, note })).collection)),
+  );
+
+  server.registerTool(
+    'set_story_viewport',
+    {
+      title: "Set a story's viewport",
+      outputSchema: collectionOverviewSchema,
+      description:
+        "Sets the viewport one story in a collection renders at, ahead of the story's own viewport and the collection's: a viewport name from the project's Storybook viewport list or a width in pixels. null resets it to its default (its own viewport, else the collection's, else 480px wide). Unknown names are rejected with the valid ones. Returns the collection.",
+      inputSchema: {
+        collectionId,
+        itemId: itemIdInput,
+        viewport: viewportInput.nullable().describe(`${viewportChoices()} null resets the story to its default.`),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    ({ collectionId: id, itemId, viewport }) =>
+      run(async () => {
+        const choice = viewport === null ? null : toViewport(viewport);
+        return overview(
+          (await service.execute('setItemViewport', { collectionId: id, itemId, viewport: choice })).collection,
+        );
+      }),
+  );
+
+  server.registerTool(
+    'set_story_positions',
+    {
+      title: 'Place stories on the canvas',
+      outputSchema: collectionOverviewSchema,
+      description:
+        "Sets where stories sit on a collection's canvas, in one change: each entry gives an item id and a position (the top-left corner of the story's frame, { x, y } in whole pixels at 100% zoom; x grows right, y grows down, negatives allowed), or null to let the page lay the story out in the collection's arrangement. Each story is shown full size: as wide as its viewport (480px when none applies) and as tall as it renders, with a title bar above it, so leave room between stories (e.g. 40px or more). update_collection { view } removes every position (it arranges the stories), so place stories after arranging them. Unknown item ids are named and nothing changes. Returns the collection.",
+      inputSchema: operations.setItemPositions.input,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    ({ collectionId: id, positions }) =>
+      run(async () => {
+        const current = await service.execute('get', { id });
+        const known = new Set(current.items.map((item) => item.id));
+        const unknown = [...new Set(positions.map((entry) => entry.itemId).filter((itemId) => !known.has(itemId)))];
+        if (unknown.length) {
+          throw new ToolInputError(
+            `no item ${unknown.map((u) => `"${u}"`).join(', ')} in collection "${id}"; items: ${describeItems(current)}`,
+          );
+        }
+        return overview((await service.execute('setItemPositions', { collectionId: id, positions })).collection);
+      }),
+  );
+
+  server.registerTool(
+    'reorder_stories',
+    {
+      title: 'Reorder the stories in a collection',
+      outputSchema: collectionOverviewSchema,
+      description:
+        'Puts the stories of a collection in the order of itemIds. Stories not listed keep their order after the listed ones, so listing a few moves them to the front. Unknown item ids are named and nothing moves. Returns the collection.',
+      inputSchema: operations.reorderItems.input,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    ({ collectionId: id, itemIds }) =>
+      run(async () => {
+        const order = [...new Set(itemIds)];
+        const current = await service.execute('get', { id });
+        const known = new Set(current.items.map((item) => item.id));
+        const unknown = order.filter((itemId) => !known.has(itemId));
+        if (unknown.length) {
+          throw new ToolInputError(
+            `no item ${unknown.map((u) => `"${u}"`).join(', ')} in collection "${id}"; items: ${describeItems(current)}`,
+          );
+        }
+        // One write (none when the order is already right), so an open page updates once.
+        return overview((await service.execute('reorderItems', { collectionId: id, itemIds: order })).collection);
+      }),
+  );
+
+  server.registerTool(
+    'update_collection',
+    {
+      title: 'Rename, describe, arrange or change the viewport of a collection',
+      outputSchema: collectionOverviewSchema,
+      description:
+        'Changes a collection\'s name, description (null removes it) or viewport (the viewport every story without its own renders at; null = the default, 480px wide), or arranges its stories: view ("grid", "rows" or "columns") puts the list in reading order (placed stories top to bottom, then left to right, then the others in list order), saves the arrangement and removes every story\'s position in the same write, so the page lays them all out in it, as the page\'s Arrange menu does. Results report the arrangement as "arrangement". With applyToAll: true, every story\'s own viewport in the collection (set_story_viewport) is cleared in the same write, so the viewport reaches every story except those whose story file sets one; without viewport, it keeps the collection\'s viewport and only clears those. Give only what changes. Returns the collection.',
+      inputSchema: {
+        collectionId,
+        name: operations.update.input.shape.name,
+        description: operations.update.input.shape.description.describe('New description, or null to remove it.'),
+        view: operations.update.input.shape.view.describe(
+          'Arrange the stories as "grid", "rows" or "columns", in reading order, and remove their saved positions.',
+        ),
+        viewport: viewportInput
+          .nullable()
+          .optional()
+          .describe(
+            `The viewport for every story that sets none of its own, or null for the default (480px wide). ${viewportChoices()}`,
+          ),
+        applyToAll: operations.update.input.shape.applyToAll.describe(
+          "true: also clear every story's own viewport in this collection (set_story_viewport), in the same write, so the collection viewport reaches every story (a viewport set in a story file still wins). Omitted or false: stories with their own viewport keep it.",
+        ),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    ({ collectionId: id, name, description, view, viewport, applyToAll }) =>
+      run(async () => {
+        if (
+          name === undefined &&
+          description === undefined &&
+          view === undefined &&
+          viewport === undefined &&
+          !applyToAll
+        ) {
+          throw new ToolInputError('give at least one of name, description, view, viewport or applyToAll');
+        }
+        // Checked before anything is written, so a bad viewport changes nothing.
+        const choice = viewport === undefined || viewport === null ? viewport : toViewport(viewport);
+        const current = await service.execute('get', { id });
+        const collection = await service.execute(
+          'update',
+          {
+            id,
+            name,
+            description,
+            view,
+            arrange: true,
+            order: view === undefined ? undefined : arrangeOrder(current),
+            viewport: choice,
+            applyToAll,
+          },
+          { expectedRevision: current.revision },
+        );
+        return overview(collection);
+      }),
+  );
+
+  // ---------------------------------------------------------------------------------------------
+  // Threads
+  // ---------------------------------------------------------------------------------------------
+
+  server.registerTool(
+    'list_threads',
+    {
+      title: 'List threads',
+      outputSchema: z.object({ count: z.number(), threads: z.array(threadSummarySchema.extend({ url: z.string() })) }),
+      description:
+        'Lists discussion threads, oldest first, in one collection or in all collections. Each thread says who started it, who spoke last (lastAuthor) and, when open, who is expected to answer (waitingOn: the other side). Its location says what it is about: for an element, the story id, story file (storyFile), CSS selector relative to the story root, HTML snippet, text, role/name and, for an element in a repeated row or list, context (the text of its row), which is enough to find the code, plus match: whether the collection page found its element (matched; ambiguous with matches = how many elements the selector matches, so the pin is on none of them; missing = no element matches, its role differs or it is gone; unchecked = no collection page has shown the pin since Storybook started); for a story, the story id and story file; type "collection" for a thread about the collection as a whole. Replies are included.',
+      inputSchema: {
+        collectionId: operations.listThreads.input.shape.collectionId.describe(
+          'Only this collection. Omit for all collections.',
+        ),
+        status: operations.listThreads.input.shape.status.describe('"open" or "resolved". Omit for both.'),
+        author: operations.listThreads.input.shape.author.describe(
+          'Who started the thread: "user" (a person) or "agent". Omit for both.',
+        ),
+        waitingOn: operations.listThreads.input.shape.waitingOn.describe(
+          'Only open threads waiting on this side: "agent" = the user spoke last (your turn), "user" = you spoke last.',
+        ),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    ({ collectionId: id, status, author, waitingOn }) =>
+      run(async () => {
+        const { lookup } = await readIndex();
+        const threads = [];
+        const collections = new Map<string, CollectionFile>();
+        let offset: number | undefined = 0;
+        do {
+          const page: OperationOutput<'listThreads'> = await service.execute('listThreads', {
+            collectionId: id,
+            status,
+            author,
+            waitingOn,
+            offset,
+            limit: 1000,
+          });
+          for (const { collectionId: owner, thread } of page.threads) {
+            let collection = collections.get(owner);
+            if (!collection) {
+              try {
+                collection = await service.execute('get', { id: owner });
+              } catch (error) {
+                if (!id && error instanceof StoryfeedbackError && error.code === 'NOT_FOUND') continue;
+                throw error;
+              }
+              collections.set(owner, collection);
+            }
+            threads.push({
+              ...threadSummarySchema.parse(summarizeThread(thread, collection, lookup, matchOf)),
+              url: collectionUrl(collection.id),
+            });
+          }
+          offset = page.nextOffset;
+        } while (offset !== undefined);
+        return { count: threads.length, threads };
+      }),
+  );
+
+  server.registerTool(
+    'start_thread',
+    {
+      title: 'Start a thread',
+      outputSchema: threadSummarySchema.extend({ url: z.string() }),
+      description:
+        'Starts an open thread, written by the agent, in a collection: a question for the user or a remark. It appears on an open collection page immediately and waits on the user. Anchor it to a whole story ({ type: "story", itemId, optional x/y offset }), an element inside a story ({ type: "element", itemId, target: { selector, html, text, role, name } }), the collection as a whole ({ type: "collection" }) or the same place as an existing thread ({ type: "sameAs", threadId }). Returns the thread and the collection link (url). An element thread pins only to the one element its selector matches, never to one of several: its location.match is "unchecked" until a collection page shows the story, then "matched", "ambiguous" (with matches) or "missing"; check it with list_threads and re-anchor with a more specific selector if it is not "matched".',
+      inputSchema: {
+        collectionId,
+        body: body.describe(
+          `The message, e.g. a question for the user. At most ${MAX_MESSAGE_LENGTH.toLocaleString('en-US')} characters.`,
+        ),
+        anchor: anchorInput,
+        sources: operations.addThread.input.shape.thread.shape.sources,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    ({ collectionId: id, body: text, anchor, sources }) =>
+      run(async () => {
+        const collection = await service.execute('get', { id });
+        const { thread, collection: updated } = await service.execute('addThread', {
+          collectionId: id,
+          thread: {
+            author: 'agent',
+            body: text,
+            sources,
+            anchor: resolveAnchor(anchor, collection, (await readIndex()).lookup),
+          },
+        });
+        return threadResult(thread, updated);
+      }),
+  );
+
+  server.registerTool(
+    'reply_to_thread',
+    {
+      title: 'Message in a thread',
+      outputSchema: threadSummarySchema.extend({ url: z.string() }),
+      description:
+        'Adds a reply, written by the agent, to a thread (for example to answer the user or say what was changed). Does not change its status; use resolve_thread for that. Returns the thread with all replies.',
+      inputSchema: {
+        collectionId,
+        threadId: threadIdInput,
+        body: body.describe(`The reply text. At most ${MAX_MESSAGE_LENGTH.toLocaleString('en-US')} characters.`),
+        anchor: operations.addMessage.input.shape.message.shape.anchor,
+        sources: operations.addMessage.input.shape.message.shape.sources,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    ({ collectionId: id, threadId, body: text, anchor, sources }) =>
+      run(async () => {
+        const { thread, collection: collection } = await service.execute('addMessage', {
+          collectionId: id,
+          threadId,
+          message: { author: 'agent', body: text, anchor, sources },
+        });
+        return threadResult(thread, collection);
+      }),
+  );
+
+  server.registerTool(
+    'resolve_thread',
+    {
+      title: 'Resolve a thread',
+      outputSchema: threadSummarySchema.extend({ url: z.string() }),
+      description:
+        'Marks a thread resolved (for example after fixing what it asked for). Resolving an already resolved thread changes nothing and keeps its original resolvedAt time. Returns the thread.',
+      inputSchema: operations.resolveThread.input,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    ({ collectionId: id, threadId }) =>
+      run(async () => {
+        const { thread, collection: collection } = await service.execute('resolveThread', {
+          collectionId: id,
+          threadId,
+        });
+        return threadResult(thread, collection);
+      }),
+  );
+
+  server.registerTool(
+    'reopen_thread',
+    {
+      title: 'Reopen a thread',
+      outputSchema: threadSummarySchema.extend({ url: z.string() }),
+      description: 'Marks a resolved thread open again. Returns the thread.',
+      inputSchema: operations.reopenThread.input,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    ({ collectionId: id, threadId }) =>
+      run(async () => {
+        const { thread, collection: collection } = await service.execute('reopenThread', {
+          collectionId: id,
+          threadId,
+        });
+        return threadResult(thread, collection);
+      }),
+  );
+
+  // Nothing here changes the tool list at runtime, and the HTTP endpoint answers GET with 405, so
+  // tell clients not to wait for list-changed notifications.
+  server.server.registerCapabilities({ tools: { listChanged: false } });
+
+  return server;
+}
+
+/**
+ * The order Arrange keeps, as on the page: the placed stories in reading order, then the stories
+ * without a position in list order (the page lays those out below the placed ones).
+ */
+function arrangeOrder(collection: CollectionFile): string[] {
+  const placed = collection.items.flatMap((item) => (item.position ? [{ id: item.id, ...item.position }] : []));
+  const unplaced = collection.items.filter((item) => !item.position).map((item) => item.id);
+  return [...readingOrder(placed), ...unplaced];
+}
+
+function indexUnavailable(): ToolInputError {
+  return new ToolInputError(
+    "Storybook's story index could not be read, so story ids cannot be checked; make sure Storybook has finished indexing and try again",
+  );
+}
+
+/**
+ * Turns story input into store items, checking every story id against the index. Unknown ids are
+ * named, with stories of the same component suggested, and nothing is written.
+ */
+function checkStories(
+  input: readonly StoryInput[],
+  index: IndexSnapshot,
+  toViewport: (input: string | number) => ViewportChoice,
+): { storyId: string; note?: string; viewport?: ViewportChoice; position?: Position }[] {
+  const items = input.map((entry) => (typeof entry === 'string' ? { storyId: entry } : entry));
+  if (items.length === 0) return [];
+  if (!index.available) throw indexUnavailable();
+  const unknown = [...new Set(items.map((item) => item.storyId).filter((storyId) => !index.lookup(storyId)))];
+  if (unknown.length) {
+    const hints = unknown.flatMap((storyId) => {
+      const component = storyId.split('--')[0]!;
+      const similar = Object.keys(index.entries)
+        .filter((id) => id.startsWith(`${component}--`))
+        .slice(0, 5);
+      return similar.length ? [`stories of "${component}": ${similar.join(', ')}`] : [];
+    });
+    throw new ToolInputError(
+      `not in Storybook's index: ${unknown.map((id) => `"${id}"`).join(', ')}. Nothing was changed. Find story ids with find_stories.${hints.length ? ` Known ${hints.join('; ')}.` : ''}`,
+    );
+  }
+  return items.map(({ storyId, note, viewport, position }) => ({
+    storyId,
+    ...(note ? { note } : {}),
+    ...(viewport !== undefined ? { viewport: toViewport(viewport) } : {}),
+    ...(position ? { position } : {}),
+  }));
+}
+
+/** Turns the agent's anchor input into a stored anchor, checking it against the collection. */
+function resolveAnchor(input: AnchorInput, collection: CollectionFile, lookup: StoryLookup): Anchor {
+  switch (input.type) {
+    case 'element': {
+      const item = findItem(collection, input.itemId);
+      const { storyId = item.storyId, title, importPath, html = '', text = '', ...rest } = input.target;
+      if (storyId !== item.storyId) {
+        throw new ToolInputError(
+          `anchor.target.storyId "${storyId}" does not match item "${item.id}", which shows "${item.storyId}"`,
+        );
+      }
+      const story = lookup(storyId);
+      const fullTitle = title ?? story?.title;
+      const fullPath = importPath ?? story?.importPath;
+      if (!fullTitle || !fullPath) {
+        throw new ToolInputError(
+          `story "${storyId}" is not in Storybook's index; give anchor.target.title and anchor.target.importPath`,
+        );
+      }
+      return {
+        type: 'element',
+        itemId: item.id,
+        target: { storyId, title: fullTitle, importPath: fullPath, html, text, ...rest },
+      };
+    }
+    case 'story': {
+      const item = findItem(collection, input.itemId);
+      if ((input.x === undefined) !== (input.y === undefined)) {
+        throw new ToolInputError('anchor.x and anchor.y must be given together');
+      }
+      return {
+        type: 'story',
+        itemId: item.id,
+        storyId: item.storyId,
+        ...(input.x !== undefined && input.y !== undefined ? { x: input.x, y: input.y } : {}),
+      };
+    }
+    case 'collection':
+      return { type: 'collection' };
+    case 'sameAs': {
+      const existing = collection.threads.find((thread) => thread.id === input.threadId);
+      if (!existing) {
+        throw new ToolInputError(`no thread "${input.threadId}" in collection "${collection.id}"`);
+      }
+      return existing.anchor;
+    }
+  }
+}
+
+function describeItems(collection: CollectionFile): string {
+  return collection.items.map((item) => `${item.id} (${item.storyId})`).join(', ') || 'none';
+}
+
+function findItem(collection: CollectionFile, itemId: string) {
+  const item = collection.items.find((candidate) => candidate.id === itemId);
+  if (!item) {
+    throw new ToolInputError(
+      `no item "${itemId}" in collection "${collection.id}"; items: ${describeItems(collection)}`,
+    );
+  }
+  return item;
+}
+
+/** Runs a tool body; returns its value as compact JSON, or a readable error the agent can act on. */
+async function run(body: () => Promise<unknown>): Promise<CallToolResult> {
+  try {
+    const value = await body();
+    return {
+      content: [{ type: 'text', text: JSON.stringify(value) }],
+      structuredContent: value as Record<string, unknown>,
+    };
+  } catch (error) {
+    let text: string;
+    if (error instanceof StoryfeedbackError) {
+      text = `${error.code}: ${error.message}`;
+    } else if (error instanceof ToolInputError) {
+      text = `INVALID_INPUT: ${error.message}`;
+    } else {
+      text = `INTERNAL: ${error instanceof Error ? error.message : String(error)}`;
+    }
+    return { isError: true, content: [{ type: 'text', text }] };
+  }
+}
