@@ -3,6 +3,8 @@ import { styled } from 'storybook/theming/emotion';
 import { CameraIcon, DocumentIcon, ComponentIcon, MarkupIcon } from '@storybook/icons';
 import type { CommentSource } from '../../collection-file';
 import { AssetReference } from '../../contracts/assets';
+import type { Attachment } from 'opencode-composer-bridge';
+import { ComposerButton } from './ComposerBridge';
 
 const Sources = styled.div(({ theme }) => ({
   display: 'flex',
@@ -29,7 +31,13 @@ const Sources = styled.div(({ theme }) => ({
     whiteSpace: 'pre-wrap',
   },
 }));
-export function MessageSources({ sources = [] }: { sources?: CommentSource[] }) {
+export function MessageSources({
+  sources = [],
+  composerInput,
+}: {
+  sources?: CommentSource[];
+  composerInput?: (source: CommentSource) => Attachment;
+}) {
   return (
     <Sources>
       {sources.map((source, index) => (
@@ -55,6 +63,7 @@ export function MessageSources({ sources = [] }: { sources?: CommentSource[] }) 
                     : source.type === 'code'
                       ? source.file
                       : 'HTML element'}
+            {composerInput && <ComposerButton kind="attachment" input={() => composerInput(source)} />}
           </summary>
           {source.type === 'screenshot' ? (
             <a href={new AssetReference(source.asset).url} target="_blank" rel="noreferrer">

@@ -45,6 +45,8 @@ import {
 import { AuthorIcon, AuthorName, Composer, Muted, agentText, authorLabel } from './thread-ui';
 import { MessageSources } from './MessageSources';
 import { DiscussionNumbering } from '../../domain/evidence';
+import { ComposerBridge, ComposerButton } from './ComposerBridge';
+import { composerAttachment } from './composer-context';
 
 /** The sidebar's width on screen, in CSS px at Storybook zoom 100%. */
 const THREAD_SIDEBAR_WIDTH = 320;
@@ -495,6 +497,7 @@ function Conversation({
           </Button>
           <Spacer />
           {resolved && <Badge status="positive">Resolved</Badge>}
+          <ComposerButton kind="thread" input={() => composerAttachment(thread, about, window.location.href)} />
           <Button
             variant="outline"
             size="small"
@@ -533,9 +536,16 @@ function Conversation({
                 <Muted title={fullTime(message.createdAt)}>
                   <time dateTime={message.createdAt}>{timeAgo(message.createdAt)}</time>
                 </Muted>
+                <ComposerButton
+                  kind="message"
+                  input={() => composerAttachment(thread, about, window.location.href, message)}
+                />
               </Line>
               <Body>{message.body}</Body>
-              <MessageSources sources={message.sources} />
+              <MessageSources
+                sources={message.sources}
+                composerInput={(source) => composerAttachment(thread, about, window.location.href, message, source)}
+              />
             </MessageItem>
           ))}
         </Messages>
@@ -640,100 +650,102 @@ export function ThreadSidebar({
   }, [open]);
 
   return (
-    <Aside
-      ref={asideRef}
-      aria-label="Threads"
-      data-storyfeedback-thread-sidebar=""
-      data-storyfeedback-thread-sidebar-view={open ? 'conversation' : 'list'}
-      style={{ width: THREAD_SIDEBAR_WIDTH, zoom: zoom === 1 ? undefined : 1 / zoom }}
-      onKeyDown={onKeyDown}
-    >
-      <Head>
-        <CommentIcon aria-hidden />
-        <HeadTitle>Threads</HeadTitle>
-        <Muted data-storyfeedback-thread-total={counts.open}>{openCountLabel(counts.open)}</Muted>
-        <Spacer />
-        {onCollapse && (
-          <Button
-            variant="ghost"
-            padding="small"
-            ariaLabel="Hide threads and stop commenting"
-            tooltip="Hide threads and stop commenting (Esc)"
-            data-storyfeedback-thread-sidebar-collapse=""
-            onClick={onCollapse}
-          >
-            <SidebarAltIcon />
-          </Button>
-        )}
-      </Head>
-      {open ? (
-        <Pane data-storyfeedback-thread={open.id}>
-          <Conversation
-            number={new DiscussionNumbering(threads).number(open)}
-            thread={open}
-            about={threadAbout(open, items, storyName)}
-            initialReply={replyDrafts.current.get(open.id) ?? ''}
-            onReplyTextChange={(text) => {
-              if (text) replyDrafts.current.set(open.id, text);
-              else replyDrafts.current.delete(open.id);
-            }}
-            onBack={closeFromSidebar}
-            onReply={(body, sources) => onReply(open.id, body, sources)}
-            onResolve={() => void onResolve(open.id)}
-            onReopen={() => void onReopen(open.id)}
-          />
-        </Pane>
-      ) : null}
-      <Pane hidden={!!open}>
-        <FilterBar filter={filter} counts={counts} onChange={setFilter} />
-        <ScrollPane
-          ref={listRef}
-          data-storyfeedback-thread-list=""
-          role="region"
-          aria-label="Thread list"
-          tabIndex={-1}
-          onScroll={(event) => {
-            if (!isOpen) listScroll.current = event.currentTarget.scrollTop;
-          }}
-        >
-          {threads.length === 0 ? (
-            <Empty data-storyfeedback-thread-empty="">
-              <strong>No threads yet</strong>
-              Press C or use Comment in the toolbar, then click a story or an element in it. Threads your agent starts
-              show up here too.
-            </Empty>
-          ) : groups.length === 0 ? (
-            <Empty data-storyfeedback-thread-empty={filter}>{EMPTY_FILTER_TEXT[filter]}</Empty>
-          ) : (
-            groups.map((group) => {
-              const title = groupTitle(group, storyName);
-              return (
-                <div role="group" key={group.key} data-storyfeedback-thread-group={group.key} aria-label={title}>
-                  <GroupHead>
-                    <span title={title}>{title}</span>
-                    <GroupCount
-                      data-storyfeedback-thread-group-count={group.openCount}
-                      title={openCountLabel(group.openCount)}
-                    >
-                      {group.openCount} open
-                    </GroupCount>
-                  </GroupHead>
-                  <ThreadList>
-                    {group.threads.map((thread) => (
-                      <ThreadRowButton
-                        key={thread.id}
-                        thread={thread}
-                        about={threadAbout(thread, items, storyName)}
-                        onJump={jumpFromRow}
-                      />
-                    ))}
-                  </ThreadList>
-                </div>
-              );
-            })
+    <ComposerBridge>
+      <Aside
+        ref={asideRef}
+        aria-label="Threads"
+        data-storyfeedback-thread-sidebar=""
+        data-storyfeedback-thread-sidebar-view={open ? 'conversation' : 'list'}
+        style={{ width: THREAD_SIDEBAR_WIDTH, zoom: zoom === 1 ? undefined : 1 / zoom }}
+        onKeyDown={onKeyDown}
+      >
+        <Head>
+          <CommentIcon aria-hidden />
+          <HeadTitle>Threads</HeadTitle>
+          <Muted data-storyfeedback-thread-total={counts.open}>{openCountLabel(counts.open)}</Muted>
+          <Spacer />
+          {onCollapse && (
+            <Button
+              variant="ghost"
+              padding="small"
+              ariaLabel="Hide threads and stop commenting"
+              tooltip="Hide threads and stop commenting (Esc)"
+              data-storyfeedback-thread-sidebar-collapse=""
+              onClick={onCollapse}
+            >
+              <SidebarAltIcon />
+            </Button>
           )}
-        </ScrollPane>
-      </Pane>
-    </Aside>
+        </Head>
+        {open ? (
+          <Pane data-storyfeedback-thread={open.id}>
+            <Conversation
+              number={new DiscussionNumbering(threads).number(open)}
+              thread={open}
+              about={threadAbout(open, items, storyName)}
+              initialReply={replyDrafts.current.get(open.id) ?? ''}
+              onReplyTextChange={(text) => {
+                if (text) replyDrafts.current.set(open.id, text);
+                else replyDrafts.current.delete(open.id);
+              }}
+              onBack={closeFromSidebar}
+              onReply={(body, sources) => onReply(open.id, body, sources)}
+              onResolve={() => void onResolve(open.id)}
+              onReopen={() => void onReopen(open.id)}
+            />
+          </Pane>
+        ) : null}
+        <Pane hidden={!!open}>
+          <FilterBar filter={filter} counts={counts} onChange={setFilter} />
+          <ScrollPane
+            ref={listRef}
+            data-storyfeedback-thread-list=""
+            role="region"
+            aria-label="Thread list"
+            tabIndex={-1}
+            onScroll={(event) => {
+              if (!isOpen) listScroll.current = event.currentTarget.scrollTop;
+            }}
+          >
+            {threads.length === 0 ? (
+              <Empty data-storyfeedback-thread-empty="">
+                <strong>No threads yet</strong>
+                Press C or use Comment in the toolbar, then click a story or an element in it. Threads your agent starts
+                show up here too.
+              </Empty>
+            ) : groups.length === 0 ? (
+              <Empty data-storyfeedback-thread-empty={filter}>{EMPTY_FILTER_TEXT[filter]}</Empty>
+            ) : (
+              groups.map((group) => {
+                const title = groupTitle(group, storyName);
+                return (
+                  <div role="group" key={group.key} data-storyfeedback-thread-group={group.key} aria-label={title}>
+                    <GroupHead>
+                      <span title={title}>{title}</span>
+                      <GroupCount
+                        data-storyfeedback-thread-group-count={group.openCount}
+                        title={openCountLabel(group.openCount)}
+                      >
+                        {group.openCount} open
+                      </GroupCount>
+                    </GroupHead>
+                    <ThreadList>
+                      {group.threads.map((thread) => (
+                        <ThreadRowButton
+                          key={thread.id}
+                          thread={thread}
+                          about={threadAbout(thread, items, storyName)}
+                          onJump={jumpFromRow}
+                        />
+                      ))}
+                    </ThreadList>
+                  </div>
+                );
+              })
+            )}
+          </ScrollPane>
+        </Pane>
+      </Aside>
+    </ComposerBridge>
   );
 }

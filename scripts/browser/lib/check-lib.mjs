@@ -23,6 +23,20 @@ export function done() {
 export async function launch({ headless = true, dpr = 2, colorScheme = 'light', width = 1400, height = 900 } = {}) {
   const browser = await chromium.launch({ executablePath: CHROME, headless });
   const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: dpr, colorScheme });
+  // A missing optional Desktop bridge is a normal browser environment. Return its
+  // unavailable response rather than generating connection-refused console noise.
+  await context.route(/^http:\/\/127\.0\.0\.1:(47391|58137|61943)\/v1\/composer\/probe$/, (route) =>
+    route.fulfill({
+      contentType: 'application/json',
+      headers: { 'access-control-allow-origin': '*' },
+      body: JSON.stringify({
+        bridge: 'opencode-composer-bridge',
+        version: 1,
+        available: false,
+        reason: 'composer_unavailable',
+      }),
+    }),
+  );
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));

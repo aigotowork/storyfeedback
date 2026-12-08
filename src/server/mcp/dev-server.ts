@@ -1,5 +1,6 @@
 import { createApiHandler } from '../api';
 import { createAssetHandler } from '../asset-http';
+import { HTTP_USAGE } from '../usage';
 /**
  * Mounts the collection MCP endpoint on the Storybook dev server. Called from the preset's
  * `experimental_devServer` hook, so it runs inside the dev server process and shares the collection
@@ -43,6 +44,15 @@ export async function registerStoryfeedbackMcp(
     networkAddress: options.networkAddress,
   };
   const store = getCollectionStore({ dir });
+  app.all('/storyfeedback/usage', (req, res) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { Allow: 'GET, HEAD' });
+      res.end();
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end(req.method === 'HEAD' ? undefined : HTTP_USAGE);
+  });
   const assets = createAssetHandler(store.assets, (host) => isValidHost(host, hostOptions));
   app.all('/storyfeedback/assets', assets);
   app.all('/storyfeedback/assets/:id', assets);

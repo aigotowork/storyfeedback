@@ -47,6 +47,8 @@ const asset = await new HttpAssetClient(url).upload(new Blob(['Notes']), 'notes.
 
 ## HTTP：跨语言调用
 
+无需 CLI 的 Agent 指引：`curl -fsS http://127.0.0.1:6021/storyfeedback/usage`。
+
 读取服务的契约：
 
 ```sh

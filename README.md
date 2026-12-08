@@ -6,6 +6,8 @@ Storyfeedback turns Storybook stories into shared visual review collections. Com
 
 Collections are JSON files in your repository. Images and attachments live alongside them in `assets/`, so review context can be committed with the code.
 
+With [OpenCode Composer Bridge](https://github.com/aigotowork/opencode-composer-bridge) installed, icon buttons add a thread, message or attachment to your current OpenCode draft. Nothing is sent automatically. Agents without the CLI can read `http://localhost:6006/storyfeedback/usage` with curl (use your Storybook port).
+
 ![Storyfeedback canvas with precise feedback pins](assets/screenshots/review-canvas.png)
 
 ## Requirements

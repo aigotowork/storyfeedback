@@ -122,6 +122,7 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "commander": "^15.1.0",
     "html-to-image": "^1.11.13",
+    "opencode-composer-bridge": "https://codeload.github.com/aigotowork/opencode-composer-bridge/tar.gz/382fab1c3f220f6025def03a83d5fa4604b0955b",
     "react-markdown": "^10.1.0",
     "zod": "^4.6.7"
   },
