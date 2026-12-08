@@ -2,4 +2,6 @@
   <title>Storyfeedback</title>
   <rect width="160" height="160" rx="34" fill="#30245C"/>
   <path d="M50 40H110C121.046 40 130 48.954 130 60V92C130 103.046 121.046 112 110 112H78L52 132V112H50C38.954 112 30 103.046 30 92V60C30 48.954 38.954 40 50 40Z" fill="#FF78A6"/>
+  <circle cx="66" cy="76" r="7" fill="#30245C"/>
+  <circle cx="94" cy="76" r="7" fill="#30245C"/>
 </svg>
