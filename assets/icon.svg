@@ -1,11 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160" fill="none">
   <title>Storyfeedback</title>
   <rect width="160" height="160" rx="34" fill="#30245C"/>
-  <rect x="27" y="36" width="91" height="91" rx="15" stroke="#A99ADE" stroke-width="7"/>
-  <rect x="43" y="24" width="91" height="91" rx="15" fill="#30245C" stroke="#FFFFFF" stroke-width="7"/>
-  <path d="M47 48H130" stroke="#FFFFFF" stroke-width="6"/>
-  <circle cx="56" cy="36" r="3" fill="#FF85AF"/>
-  <circle cx="67" cy="36" r="3" fill="#FF85AF"/>
-  <path d="M80 65H118C126.837 65 134 72.163 134 81V95C134 103.837 126.837 111 118 111H99L82 126V111H80C71.163 111 64 103.837 64 95V81C64 72.163 71.163 65 80 65Z" fill="#FF78A6" stroke="#30245C" stroke-width="7" stroke-linejoin="round"/>
-  <path d="M84 87L94 97L113 79" stroke="#30245C" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M50 40H110C121.046 40 130 48.954 130 60V92C130 103.046 121.046 112 110 112H78L52 132V112H50C38.954 112 30 103.046 30 92V60C30 48.954 38.954 40 50 40Z" fill="#FF78A6"/>
 </svg>
