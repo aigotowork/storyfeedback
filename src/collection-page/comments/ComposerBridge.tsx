@@ -1,12 +1,13 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { composer, ComposerError, type Attachment, type Probe } from 'opencode-composer-bridge';
-import { ShareIcon } from '@storybook/icons';
+import { CopyIcon, ShareIcon } from '@storybook/icons';
 import { Button } from 'storybook/internal/components';
 
 const BridgeContext = createContext<{
   state: Probe;
   busy: boolean;
   attach: (input: Attachment) => Promise<void>;
+  copy: (input: Attachment) => Promise<void>;
 } | null>(null);
 
 export function ComposerBridge({ children }: { children: React.ReactNode }) {
@@ -59,8 +60,16 @@ export function ComposerBridge({ children }: { children: React.ReactNode }) {
       setBusy(false);
     }
   };
+  const copy = async (input: Attachment) => {
+    try {
+      await navigator.clipboard.writeText(input.comment);
+      setNotice('Context copied.');
+    } catch {
+      setNotice('Could not copy. Check clipboard permissions.');
+    }
+  };
   return (
-    <BridgeContext.Provider value={{ state, busy, attach }}>
+    <BridgeContext.Provider value={{ state, busy, attach, copy }}>
       {children}
       <span
         role="status"
@@ -84,22 +93,40 @@ export function ComposerBridge({ children }: { children: React.ReactNode }) {
 
 export function ComposerButton({ input, kind }: { input: () => Attachment; kind: string }) {
   const bridge = useContext(BridgeContext);
-  if (!bridge?.state.available) return null;
+  if (!bridge) return null;
   return (
-    <Button
-      variant="ghost"
-      size="small"
-      padding="small"
-      ariaLabel={`Add ${kind} to OpenCode draft`}
-      tooltip={`Add ${kind} to OpenCode draft · ${bridge.state.target.label}`}
-      disabled={bridge.busy}
-      onClick={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        void bridge.attach(input());
-      }}
-    >
-      <ShareIcon />
-    </Button>
+    <>
+      <Button
+        variant="ghost"
+        size="small"
+        padding="small"
+        ariaLabel={`Copy ${kind} context`}
+        tooltip={`Copy ${kind} context`}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          void bridge.copy(input());
+        }}
+      >
+        <CopyIcon />
+      </Button>
+      {bridge.state.available && (
+        <Button
+          variant="ghost"
+          size="small"
+          padding="small"
+          ariaLabel={`Add ${kind} to OpenCode draft`}
+          tooltip={`Add ${kind} to OpenCode draft · ${bridge.state.target.label}`}
+          disabled={bridge.busy}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            void bridge.attach(input());
+          }}
+        >
+          <ShareIcon />
+        </Button>
+      )}
+    </>
   );
 }
