@@ -23,7 +23,7 @@ export function composerAttachment(
   const target = anchor.type === 'element' ? anchor.target : undefined;
   const heading = `Storyfeedback · ${material ? 'Attachment' : message ? 'Message' : 'Thread'} · ${thread.status}`;
   const guide = new URL('/storyfeedback/usage', url).href;
-  const reference = `${url}\nThread: ${thread.id}${message ? ` · Message: ${message.id}` : ''}\nHTTP guide: curl -fsS ${guide}`;
+  const reference = `${url}\nThread: ${thread.id}${message ? ` · Message: ${message.id}` : ''}\nStoryfeedback guide: ${guide}`;
   const content = [about, target?.selector, ...links, ...messages.map((entry) => `${entry.author}: ${entry.body}`)]
     .filter(Boolean)
     .join('\n\n');

@@ -18,7 +18,7 @@ describe('Composer context', () => {
   it('includes concise provenance and the HTTP guide without CLI instructions', () => {
     const result = composerAttachment(thread, 'Board', url);
     expect(result.comment).toContain('Storyfeedback · Thread · open');
-    expect(result.comment).toContain('curl -fsS http://localhost:6006/storyfeedback/usage');
+    expect(result.comment).toContain('Storyfeedback guide: http://localhost:6006/storyfeedback/usage');
     expect(result.comment).toContain('user: Fix the spacing.');
     expect(result.comment).toContain('agent: Checking mobile.');
   });
@@ -26,6 +26,12 @@ describe('Composer context', () => {
     const result = composerAttachment(thread, 'Board', url, thread.messages[1]);
     expect(result.comment).not.toContain('Fix the spacing.');
     expect(result.comment).toContain('Message: message-2');
+  });
+  it('uses the current Storybook protocol, host and port for the guide', () => {
+    const result = composerAttachment(thread, 'Board', 'https://storybook.example.com:7443/iframe.html?id=board');
+    expect(result.comment).toContain('Storyfeedback guide: https://storybook.example.com:7443/storyfeedback/usage');
+    expect(result.comment).not.toContain('localhost');
+    expect(result.comment).not.toContain('6006');
   });
   it('bounds long discussions while keeping the source and guide', () => {
     const long = { ...thread, messages: [{ ...thread.messages[0]!, body: 'x'.repeat(10000) }] };
