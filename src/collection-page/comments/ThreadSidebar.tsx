@@ -44,7 +44,7 @@ import {
 } from './thread-list';
 import { AuthorIcon, AuthorName, Composer, Muted, agentText, authorLabel } from './thread-ui';
 import { MessageSources } from './MessageSources';
-import { DiscussionNumbering } from '../../domain/evidence';
+import { DiscussionNumbering, TargetEvidence } from '../../domain/evidence';
 import { ComposerBridge, ComposerButton } from './ComposerBridge';
 import { composerAttachment } from './composer-context';
 
@@ -52,6 +52,7 @@ import { composerAttachment } from './composer-context';
 const THREAD_SIDEBAR_WIDTH = 320;
 
 export interface ThreadSidebarProps {
+  collectionId?: string;
   threads: readonly Thread[];
   items: readonly StoryItem[];
   /** The thread whose conversation is shown. */
@@ -448,6 +449,7 @@ function ThreadRowButton({
 }
 
 function Conversation({
+  collectionId,
   number,
   thread,
   about,
@@ -458,6 +460,7 @@ function Conversation({
   onResolve,
   onReopen,
 }: {
+  collectionId?: string;
   number: number;
   thread: Thread;
   about: string;
@@ -471,6 +474,12 @@ function Conversation({
   const messagesRef = useRef<HTMLDivElement>(null);
   const messages = thread.messages;
   const count = messages.length;
+  const messageSources = messages.map((message, index) => {
+    const targetSources =
+      index === 0 || message.anchor ? new TargetEvidence(message.anchor ?? thread.anchor).sources() : [];
+    const sources = [...targetSources, ...(message.sources ?? [])];
+    return [...new Map(sources.map((source) => [JSON.stringify(source), source])).values()];
+  });
   // Opening a thread shows its latest message; a new message scrolls into view. A message taller
   // than the pane is shown from its start (author and time), not its last lines.
   useLayoutEffect(() => {
@@ -497,7 +506,10 @@ function Conversation({
           </Button>
           <Spacer />
           {resolved && <Badge status="positive">Resolved</Badge>}
-          <ComposerButton kind="thread" input={() => composerAttachment(thread, about, window.location.href)} />
+          <ComposerButton
+            kind="thread"
+            input={() => composerAttachment(thread, about, window.location.href, undefined, undefined, collectionId)}
+          />
           <Button
             variant="outline"
             size="small"
@@ -538,13 +550,17 @@ function Conversation({
                 </Muted>
                 <ComposerButton
                   kind="message"
-                  input={() => composerAttachment(thread, about, window.location.href, message)}
+                  input={() =>
+                    composerAttachment(thread, about, window.location.href, message, undefined, collectionId)
+                  }
                 />
               </Line>
               <Body>{message.body}</Body>
               <MessageSources
-                sources={message.sources}
-                composerInput={(source) => composerAttachment(thread, about, window.location.href, message, source)}
+                sources={messageSources[index]}
+                composerInput={(source) =>
+                  composerAttachment(thread, about, window.location.href, message, source, collectionId)
+                }
               />
             </MessageItem>
           ))}
@@ -567,6 +583,7 @@ function Conversation({
 }
 
 export function ThreadSidebar({
+  collectionId,
   threads,
   items,
   openId,
@@ -680,6 +697,7 @@ export function ThreadSidebar({
         {open ? (
           <Pane data-storyfeedback-thread={open.id}>
             <Conversation
+              collectionId={collectionId}
               number={new DiscussionNumbering(threads).number(open)}
               thread={open}
               about={threadAbout(open, items, storyName)}

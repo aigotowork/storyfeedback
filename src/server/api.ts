@@ -2,18 +2,15 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { contractDocument, operations, type Operation } from '../contracts/operations';
 import { StoryfeedbackService } from '../application/service';
 import type { CollectionStore } from './collection-store';
-import { originAllowed } from './mcp/http';
 import { StoryfeedbackError } from '../contracts/errors';
 
-export function createApiHandler(store: CollectionStore, allowedHost: (host: string) => boolean) {
+export function createApiHandler(store: CollectionStore) {
   const service = new StoryfeedbackService(store, store);
   return async (req: IncomingMessage, res: ServerResponse) => {
     const send = (status: number, value: unknown) => {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(JSON.stringify(value));
     };
-    if (!originAllowed(req.headers.origin, allowedHost))
-      return send(403, { error: { code: 'FORBIDDEN', message: 'Invalid origin' } });
     if (req.method === 'GET') return send(200, contractDocument());
     if (req.method !== 'POST')
       return send(405, {

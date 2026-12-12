@@ -22,11 +22,11 @@ const meta = {
     onSubmit: fn(async () => true),
     onCancel: fn(),
     uploadAsset: fn(async (file: File) => ({
-      id: 'a'.repeat(64),
+      id: file.type === 'image/png' ? '1765514718587.png' : '1765514718588.txt',
       name: file.name,
       mediaType: file.type,
       size: file.size,
-      location: { type: 'remote' as const, url: 'https://example.com/design.png' },
+      location: { type: 'remote' as const, url: `https://example.com/${file.name}` },
     })),
   },
 } satisfies Meta<typeof Composer>;
@@ -44,7 +44,7 @@ export const Upload: Story = {
         type: 'file',
         name: 'design.txt',
         mediaType: 'text/plain',
-        asset: expect.objectContaining({ id: 'a'.repeat(64) }),
+        asset: expect.objectContaining({ id: '1765514718588.txt' }),
       }),
     ]);
   },

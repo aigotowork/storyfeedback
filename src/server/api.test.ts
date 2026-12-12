@@ -19,9 +19,8 @@ describe('HTTP operation contract', () => {
   beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), 'storyfeedback-api-'));
     store = createCollectionStore({ dir: directory });
-    const allowed = (host: string) => host.startsWith('127.0.0.1:');
-    const api = createApiHandler(store, allowed);
-    const assets = createAssetHandler(store.assets, allowed);
+    const api = createApiHandler(store);
+    const assets = createAssetHandler(store.assets);
     server = createServer((request, response) =>
       request.url?.startsWith('/storyfeedback/assets') ? assets(request, response) : api(request, response),
     );
@@ -47,17 +46,18 @@ describe('HTTP operation contract', () => {
     const client = new StoryfeedbackClient(new HttpTransport(url));
     const resolved = await client.execute('getAsset', { id: asset.id });
     expect(resolved.asset).toEqual(asset);
-    expect(resolved.absolutePath).toBe(join(directory, 'assets', `${asset.id}.bin`));
+    expect(asset.id).toMatch(/^\d{13,}\.txt$/);
+    expect(resolved.absolutePath).toBe(join(directory, 'assets', asset.id));
     const response = await fetch(`${url}/storyfeedback/assets/${asset.id}`);
     expect(response.headers.get('content-type')).toBe('text/plain');
     expect(await response.text()).toBe('Design notes');
     expect((await fetch(`${url}/storyfeedback/assets/invalid`)).status).toBe(404);
-    const forbidden = await fetch(`${url}/storyfeedback/assets`, {
+    const crossOrigin = await fetch(`${url}/storyfeedback/assets`, {
       method: 'POST',
       headers: { origin: 'https://untrusted.example' },
       body: bytes,
     });
-    expect(forbidden.status).toBe(403);
+    expect(crossOrigin.status).toBe(201);
   });
   it('executes SDK resources through the HTTP boundary and preserves uniform messages', async () => {
     const client = new StoryfeedbackClient(new HttpTransport(url));

@@ -119,7 +119,7 @@ describe('tool list', () => {
     const stored = await readCollection('design-review');
     const thread = stored.threads.find((entry) => entry.id === threadId)!;
     expect(thread.messages.map((message) => message.sources)).toEqual([sources, sources]);
-    expect(thread.messages[1]!.anchor).toEqual({ type: 'collection' });
+    expect(thread.messages[1]!).not.toHaveProperty('anchor');
   });
 
   it('publishes shared output contracts and returns schema-valid structured results', async () => {

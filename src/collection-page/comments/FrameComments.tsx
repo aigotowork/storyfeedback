@@ -33,7 +33,7 @@ import { keyframes, styled } from 'storybook/theming/emotion';
 import { describeTarget, stackIndexes } from './comment-pins';
 import { ElementOutline } from './ElementOutline';
 import { elementSnapshot } from './element-snapshot';
-import { commentComponent } from './react-components';
+import { commentComponent, commentComponentTree } from './react-components';
 import { describeElement, identityFacts, labelFacts, resolveTarget, targetMatch } from './element-target';
 import { type Thread, type ThreadMatch, isBareTarget } from '../../collection-file';
 import type { FrameStatus } from '../frame/frame-status';
@@ -454,6 +454,34 @@ export const FrameComments = memo(function FrameComments({
   const ready = status.kind === 'ready' && !!iframe;
   const [captureBusy, setCaptureBusy] = useState(false);
   const [captureError, setCaptureError] = useState<string | null>(null);
+  const captureDraftScreenshot = useCallback(async () => {
+    const scale = layer && iframe?.contentWindow ? layer.clientWidth / iframe.contentWindow.innerWidth : 1;
+    const draftPinEntry = pins.find((pin) => pin.id === DRAFT_PIN);
+    const existingThread = threads?.find((thread) => thread.id === draft?.threadId);
+    const sameItemCount = (threads ?? []).filter(
+      (thread) => (thread.anchor.type === 'collection' ? null : thread.anchor.itemId) === itemId,
+    ).length;
+    const label = existingThread
+      ? `${new DiscussionNumbering(threads ?? []).number(existingThread)}.${existingThread.messages.length + 1}`
+      : `${sameItemCount + 1}.1`;
+    const markers = draftPinEntry
+      ? [
+          {
+            label,
+            threadId: draft?.threadId ?? 'draft',
+            messageId: 'draft',
+            x: draftPinEntry.left / scale,
+            y: draftPinEntry.top / scale,
+          },
+        ]
+      : [];
+    return captureStory(iframe!, markers);
+  }, [iframe, layer, pins, draft?.threadId, threads, itemId]);
+  const captureDraft = useCallback(async () => {
+    if (!iframe) return;
+    const source = await captureDraftScreenshot();
+    actions.current?.addDraftSource(source);
+  }, [iframe, captureDraftScreenshot, actions]);
 
   const shown = (threads ?? []).filter(
     (thread) => thread.anchor.type !== 'collection' && (thread.status === 'open' || thread.id === openId),
@@ -537,7 +565,6 @@ export const FrameComments = memo(function FrameComments({
   useEffect(() => {
     if (draftAnchor) setComposerOpen(true);
   }, [draftAnchor]);
-
   // The composer is not modal: a press outside it reaches its target. On a story in comment mode,
   // that layer handles it (a new draft, or a nudge when this one has text: see `startDraft`).
   // Anywhere else (the sidebar, the toolbar), an empty draft is dropped and one with text is kept,
@@ -650,7 +677,8 @@ export const FrameComments = memo(function FrameComments({
     const component = commentComponent(element);
     if (component) {
       const { name, source, usage } = component;
-      target.component = { name, source, usage };
+      const tree = commentComponentTree(element);
+      target.component = { name, source, usage, ...(tree.length ? { tree } : {}) };
     }
     const anchor = { type: 'element' as const, itemId, target };
     act.startDraft(anchor, `${describeTarget({ html: target.html, ...labelFacts(element) })} in ${storyName}`);
@@ -761,40 +789,38 @@ export const FrameComments = memo(function FrameComments({
             tooltip={captureError ?? 'Attach screenshot to this comment'}
             disabled={captureBusy}
             onClick={async () => {
-              if (!iframe) return;
               setCaptureBusy(true);
               setCaptureError(null);
               try {
-                const scale = layer.clientWidth / iframe.contentWindow!.innerWidth;
-                const markers = pins
-                  .filter((pin) => pin.label && pin.state === 'attached')
-                  .map((pin) => ({
-                    label: pin.label!,
-                    threadId: pin.threadId!,
-                    messageId: pin.messageId!,
-                    x: pin.left / scale,
-                    y: pin.top / scale,
-                  }));
-                const draftPinPosition = pins.find((pin) => pin.id === DRAFT_PIN);
-                if (draftPinPosition && draft) {
-                  const existing = threads?.find((thread) => thread.id === draft.threadId);
-                  const number = existing
-                    ? new DiscussionNumbering(threads ?? []).number(existing)
-                    : (threads?.length ?? 0) + 1;
-                  markers.push({
-                    label: `${number}.${existing ? existing.messages.length + 1 : 1}`,
-                    threadId: existing?.id ?? 'draft',
-                    messageId: 'draft',
-                    x: draftPinPosition.left / scale,
-                    y: draftPinPosition.top / scale,
-                  });
-                }
-                const source = await captureStory(iframe, markers);
-                if (draft) actions.current?.addDraftSource(source);
-                else
+                if (draft) await captureDraft();
+                else {
+                  if (!iframe) return;
+                  const scale =
+                    layer && iframe?.contentWindow ? layer.clientWidth / iframe.contentWindow.innerWidth : 1;
+                  const draftPinPosition = pins.find((pin) => pin.id === DRAFT_PIN);
+                  const markers = pins
+                    .filter((pin) => pin.label && pin.state === 'attached')
+                    .map((pin) => ({
+                      label: pin.label!,
+                      threadId: pin.threadId!,
+                      messageId: pin.messageId!,
+                      x: pin.left / scale,
+                      y: pin.top / scale,
+                    }));
+                  if (draftPinPosition) {
+                    markers.push({
+                      label: `${(threads?.length ?? 0) + 1}.1`,
+                      threadId: 'draft',
+                      messageId: 'draft',
+                      x: draftPinPosition.left / scale,
+                      y: draftPinPosition.top / scale,
+                    });
+                  }
+                  const source = await captureStory(iframe, markers);
                   actions.current?.startDraft({ type: 'story', itemId, storyId }, `Screenshot · ${storyName}`, [
                     source,
                   ]);
+                }
               } catch (error) {
                 setCaptureError(error instanceof Error ? error.message : String(error));
               } finally {
@@ -919,9 +945,17 @@ export const FrameComments = memo(function FrameComments({
                       initial={draft.text}
                       autoFocus
                       onTextChange={(text) => actions.current?.setDraftText(text)}
-                      onSubmit={(body, sources) =>
-                        actions.current?.submitDraft(body, sources) ?? Promise.resolve(false)
-                      }
+                      onSubmit={async (body, sources) => {
+                        let screenshot = sources;
+                        try {
+                          const captured = await captureDraftScreenshot();
+                          screenshot = [...sources.filter((source) => source.type !== 'screenshot'), captured];
+                        } catch (error) {
+                          setCaptureError(error instanceof Error ? error.message : String(error));
+                          return false;
+                        }
+                        return actions.current?.submitDraft(body, screenshot) ?? false;
+                      }}
                       onCancel={() => actions.current?.cancelDraft()}
                     />
                   </ComposerCard>

@@ -1037,6 +1037,7 @@ export function CollectionPage({ collection, channel, viewports }: CollectionPag
         </CanvasSurface>
         {commentMode && (
           <ThreadSidebar
+            collectionId={collection.id}
             threads={threadState.threads}
             items={items}
             openId={openId}

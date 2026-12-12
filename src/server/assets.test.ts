@@ -1,7 +1,8 @@
 import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { AssetReference } from '../contracts/assets';
 import { FileAssetRepository } from './assets';
 import { AssetMigration } from './migrate-assets';
 import { createCollectionFile } from '../collection-file';
@@ -17,7 +18,10 @@ it('persists immutable binary assets and resolves paths across repository restar
       repository.put(bytes, 'design.txt', 'text/plain'),
       repository.put(bytes, 'design.txt', 'text/plain'),
     ]);
-    expect(second).toEqual(first);
+    expect(first.id).toMatch(/^\d{13,}\.txt$/);
+    expect(second.id).not.toBe(first.id);
+    expect(first.location).toEqual({ type: 'local', path: `assets/${first.id}` });
+    expect(new AssetReference(first).url).toBe(`/storyfeedback/assets/${first.id}`);
     expect(await new FileAssetRepository(directory).get(first.id)).toEqual(first);
     expect(await repository.read(first.id)).toEqual(bytes);
     expect(await readFile(repository.absolutePath(first)!)).toEqual(bytes);
@@ -76,22 +80,59 @@ it('rejects mismatched metadata and missing or truncated binary resources', asyn
       metadataPath,
       JSON.stringify({
         ...asset,
-        id: 'a'.repeat(64),
+        id: '1797053269346.txt',
         location: {
           type: 'local',
-          path: `assets/${'a'.repeat(64)}.bin`,
+          path: 'assets/1797053269346.txt',
         },
       }),
     );
     await expect(repository.get(asset.id)).rejects.toMatchObject({ code: 'INVALID_FILE' });
     await writeFile(metadataPath, JSON.stringify(asset));
     await writeFile(repository.absolutePath(asset)!, 'world');
-    await expect(repository.read(asset.id)).rejects.toMatchObject({ code: 'INVALID_FILE' });
+    expect(await repository.read(asset.id)).toEqual(Buffer.from('world'));
     await writeFile(repository.absolutePath(asset)!, 'hi');
     await expect(repository.get(asset.id)).rejects.toMatchObject({ code: 'INVALID_FILE' });
     await rm(repository.absolutePath(asset)!);
     await expect(repository.get(asset.id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
   } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('uses media types, safe filename extensions, and unique timestamps across repository instances', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'storyfeedback-asset-extensions-'));
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(1765514718587);
+  try {
+    const types = [
+      ['image/png', 'png'],
+      ['image/jpeg', 'jpg'],
+      ['image/webp', 'webp'],
+      ['image/gif', 'gif'],
+      ['image/svg+xml', 'svg'],
+      ['text/plain; charset=utf-8', 'txt'],
+      ['application/json', 'json'],
+      ['application/pdf', 'pdf'],
+      ['application/octet-stream', 'custom'],
+    ];
+    const assets = await Promise.all(
+      types.map(([type, extension]) =>
+        new FileAssetRepository(directory).put(Buffer.from(extension!), 'name.CUSTOM', type!),
+      ),
+    );
+    expect(new Set(assets.map((asset) => asset.id)).size).toBe(types.length);
+    assets.forEach((asset, index) => expect(asset.id).toMatch(new RegExp(`^\\d{13,}\\.${types[index]![1]}$`)));
+    const fallback = await new FileAssetRepository(directory).put(Buffer.from('x'), 'unsafe.💥', 'unknown/type');
+    expect(fallback.id).toMatch(/^\d{13,}\.bin$/);
+    const nextMs = Number(fallback.id.split('.')[0]) + 1;
+    const occupiedId = `${nextMs}.txt`;
+    await writeFile(join(directory, 'assets', occupiedId), 'existing bytes');
+    clock.mockReturnValue(nextMs);
+    const collision = await new FileAssetRepository(directory).put(Buffer.from('new'), 'notes.txt', 'text/plain');
+    expect(collision.id).toBe(`${nextMs + 1}.txt`);
+    expect(await readFile(join(directory, 'assets', occupiedId), 'utf8')).toBe('existing bytes');
+  } finally {
+    clock.mockRestore();
     await rm(directory, { recursive: true, force: true });
   }
 });
@@ -103,11 +144,11 @@ it('rejects missing local assets before committing discussion state', async () =
     const service = new StoryfeedbackService(store, store);
     await service.execute('create', { id: 'review', name: 'Review' });
     const asset = {
-      id: 'a'.repeat(64),
+      id: '1797053269346.txt',
       name: 'missing.txt',
       mediaType: 'text/plain',
       size: 5,
-      location: { type: 'local' as const, path: `assets/${'a'.repeat(64)}.bin` },
+      location: { type: 'local' as const, path: 'assets/1797053269346.txt' },
     };
     await expect(
       service.execute('addThread', {

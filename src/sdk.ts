@@ -19,6 +19,7 @@ export { TargetEvidence, DiscussionNumbering, Reference, Annotation } from './do
 export { threadSummarySchema, collectionOverviewSchema, collectionDetailsSchema } from './contracts/review';
 export type { ThreadSummary, ThreadLocation, CollectionOverview, CollectionDetails } from './contracts/review';
 export { AssetReference, assetSchema, type Asset } from './contracts/assets';
+export * from './contracts/threads';
 export { HttpAssetClient } from './assets-client';
 export type { CollectionFile, Thread, Message, Anchor, CommentSource } from './collection-file';
 

@@ -1,22 +1,35 @@
-import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile, link, rm, stat } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { extname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { assetSchema, assetIdSchema, MAX_ASSET_BYTES, type Asset } from '../contracts/assets';
 import type { AssetRepository } from '../application/assets';
 import { StoryfeedbackError } from '../contracts/errors';
 
-/** Immutable content-addressed files. Metadata is published only after the bytes exist. */
+const mediaExtensions: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/svg+xml': 'svg',
+  'text/plain': 'txt',
+  'application/json': 'json',
+  'application/pdf': 'pdf',
+};
+let lastMs = 0;
+
+/** Immutable files. Metadata is published only after the bytes exist. */
 export class FileAssetRepository implements AssetRepository {
   constructor(private readonly directory: string) {}
 
-  private async publish(path: string, bytes: Uint8Array | string): Promise<void> {
+  private async publish(path: string, bytes: Uint8Array | string): Promise<boolean> {
     const temporary = `${path}.${randomUUID()}.tmp`;
     await writeFile(temporary, bytes);
     try {
-      await link(temporary, path).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== 'EEXIST') throw error;
-      });
+      await link(temporary, path);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+      throw error;
     } finally {
       await rm(temporary, { force: true });
     }
@@ -24,21 +37,25 @@ export class FileAssetRepository implements AssetRepository {
 
   async put(bytes: Uint8Array, name: string, mediaType: string): Promise<Asset> {
     if (bytes.byteLength > MAX_ASSET_BYTES) throw new StoryfeedbackError('INVALID_INPUT', 'Files must be at most 6 MB');
-    const id = createHash('sha256')
-      .update(JSON.stringify([name, mediaType]))
-      .update(bytes)
-      .digest('hex');
-    const asset = assetSchema.parse({
-      id,
-      name,
-      mediaType,
-      size: bytes.byteLength,
-      location: { type: 'local', path: `assets/${id}.bin` },
-    });
+    const nameExtension = extname(name).slice(1).toLowerCase();
+    const extension =
+      mediaExtensions[mediaType.split(';')[0]!.trim().toLowerCase()] ??
+      (/^[a-z0-9]{1,10}$/.test(nameExtension) ? nameExtension : 'bin');
     await mkdir(join(this.directory, 'assets'), { recursive: true });
-    await this.publish(join(this.directory, 'assets', `${id}.bin`), bytes);
-    await this.publish(join(this.directory, 'assets', `${id}.json`), JSON.stringify(asset));
-    return this.get(id);
+    while (true) {
+      lastMs = Math.max(Date.now(), lastMs + 1);
+      const id = `${lastMs}.${extension}`;
+      const asset = assetSchema.parse({
+        id,
+        name,
+        mediaType,
+        size: bytes.byteLength,
+        location: { type: 'local', path: `assets/${id}` },
+      });
+      if (!(await this.publish(join(this.directory, 'assets', id), bytes))) continue;
+      if (!(await this.publish(join(this.directory, 'assets', `${id}.json`), JSON.stringify(asset)))) continue;
+      return this.get(id);
+    }
   }
 
   async get(id: string): Promise<Asset> {
@@ -72,12 +89,8 @@ export class FileAssetRepository implements AssetRepository {
     if (!path) throw new StoryfeedbackError('INVALID_INPUT', 'Remote assets are read through their URL');
     try {
       const bytes = await readFile(path);
-      const digest = createHash('sha256')
-        .update(JSON.stringify([asset.name, asset.mediaType]))
-        .update(bytes)
-        .digest('hex');
-      if (bytes.length !== asset.size || digest !== id)
-        throw new StoryfeedbackError('INVALID_FILE', 'Asset bytes do not match their content identity');
+      if (bytes.length !== asset.size)
+        throw new StoryfeedbackError('INVALID_FILE', 'Asset bytes do not match their metadata');
       return bytes;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT')

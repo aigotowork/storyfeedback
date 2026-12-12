@@ -2,6 +2,8 @@
 
 Storyfeedback 把 Storybook stories 组织为可视化评审集合。用户在界面中选中元素、留言或附图；Agent 读取定位信息、修改代码、回复验证结果，形成同一个评审闭环。
 
+已有集合时可直接使用本地零认证 REST：`GET /storyfeedback/collections/:collectionId/threads?status=open` 列出讨论，`GET /:threadId` 获取详情及动作地址，`POST /:threadId/messages` 用文本或 JSON 回复，`POST /:threadId/resolve` 或 `/reopen` 转换状态。完整路径均接在 threads 后。无需 token，无 Origin 拦截；简洁视图使用 `attachments[].url`，目标信息由讨论 anchor 提供。资源使用毫秒时间戳加扩展名 ID，例如 `1797053269346.png`，路径为 `assets/<id>`。完整示例见 [HTTP 集成](integrations.md#http跨语言调用)。
+
 从 [GitHub Releases](https://github.com/aigotowork/storyfeedback/releases) 取得可用的 `storyfeedback.cjs` 和插件归档 `storyfeedback-<version>.tgz`；尚无对应发布时使用 [源码构建](setup.md)。独立命令只需 Node.js >= 22.12，依赖和本文档已内嵌。直接运行 `node /path/to/storyfeedback.cjs usage` 阅读完整快速上手，或加 `usage scenarios` 查看场景。
 
 ## 我应该读哪篇？

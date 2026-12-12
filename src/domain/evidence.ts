@@ -30,6 +30,26 @@ export class Reference {
 export class TargetEvidence {
   constructor(private readonly anchor: Anchor) {}
 
+  covers(source: CommentSource): boolean {
+    const canonicalPath = (path: string) => path.replace(/^(?:\.\/|\/)+/, '');
+    return this.sources().some((entry) => {
+      if (source.type === 'html' && entry.type === 'html')
+        return JSON.stringify(source.target) === JSON.stringify(entry.target);
+      if (source.type === 'react' && entry.type === 'react')
+        return (
+          source.name === entry.name &&
+          (!source.file || (entry.file !== undefined && canonicalPath(source.file) === canonicalPath(entry.file)))
+        );
+      if (source.type === 'code' && entry.type === 'code')
+        return (
+          canonicalPath(source.file) === canonicalPath(entry.file) &&
+          (source.line === undefined || source.line === entry.line) &&
+          (source.column === undefined || source.column === entry.column)
+        );
+      return false;
+    });
+  }
+
   sources(): CommentSource[] {
     if (this.anchor.type !== 'element') return [];
     const target = structuredClone(this.anchor.target);

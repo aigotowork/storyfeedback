@@ -8,9 +8,11 @@
 - **Message**: an identified authored contribution; the first message follows the same schema as every later message.
 - **Target**: collection, story instance, or precise rendered DOM identity.
 - **Evidence**: the selected DOM, its JSX location and nearest local React owner, code references, document quotes, and attachments.
-- **Asset**: an immutable binary resource with a stable content-derived ID, metadata and a local relative path or remote HTTPS location. Messages reference assets; they never embed file bytes.
+- **Asset**: an immutable binary resource with a timestamp-plus-extension ID (for example `1797053269346.png`), metadata and a local relative path `assets/<id>` or remote HTTPS location. Messages reference assets; they never embed file bytes. Hash-only IDs and hash `.bin` paths are not accepted.
 
 `Discussion` owns message creation and lifecycle transitions. Resolving an already resolved discussion is a no-op; appending a message never implicitly reopens it. Reopening removes the resolution timestamp. `TargetEvidence` owns automatic source capture. `DiscussionNumbering` derives visual numbering from stable identities.
+
+The discussion anchor owns the original target. New messages omit an absent or structurally identical anchor; a different message anchor selects that message's own target. Evidence stays on messages. `Discussion.toView()` produces the concise REST resource: empty element text is omitted, `TargetEvidence.covers()` removes evidence already represented by the effective target (normalizing leading `./` and `/` in code paths), and screenshot/file attachments expose `AssetReference.url`. Document attachments retain the quote and offsets while omitting full markdown. Persistent messages keep their complete sources.
 
 ## Layers
 
@@ -21,6 +23,8 @@ Command context, collection listings and collection change events have shared ru
 ## API and clients
 
 `GET /storyfeedback/api` returns the machine-readable JSON Schema operation catalog. `POST /storyfeedback/api` accepts `{ "operation": "get", "input": { "id": "review" } }` and returns `{ "result": ... }` or `{ "error": { "code", "message", "details" } }`.
+
+`ThreadHttpController` exposes local REST resources defined by Zod schemas and inferred types in `src/contracts/threads.ts`, also exported by the SDK. `GET /storyfeedback/collections/:collectionId/threads` returns `{collectionId,threads}` with optional `?status=open|resolved`. POST to that URL creates a thread from `{body,author?,anchor?,sources?}` (author defaults to `agent`, anchor to `collection`). GET/HEAD `/:threadId` returns `{collectionId,thread,actions}`. POST `/:threadId/messages` accepts JSON or plain text and returns `{collectionId,thread,message}` with status 201. POST `/:threadId/resolve` or `/reopen` accepts no body or `{body?,author?}` and returns `{collectionId,thread}`. Optional transition text is appended before the lifecycle change. These thread, operation and asset HTTP routes have no authentication, tokens or Origin blocking. REST replies do not carry retry receipts; use the operation API with command context when retry identity is needed.
 
 ```ts
 import { StoryfeedbackClient, HttpTransport } from 'storyfeedback/sdk';

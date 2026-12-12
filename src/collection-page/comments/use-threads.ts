@@ -22,7 +22,6 @@ import type {
   Thread,
   ThreadMatch,
 } from '../../collection-file';
-import { TargetEvidence } from '../../domain/evidence';
 import { type ChannelLike, requestCollection } from '../../channel';
 
 /** A thread being written: what it is about. Its text is kept here so a closed composer keeps it. */
@@ -148,7 +147,17 @@ export function useThreads({ collection, channel, onError }: UseThreadsOptions) 
 
   const cancelDraft = useCallback(() => setDraft(null), []);
   const addDraftSource = useCallback((source: CommentSource) => {
-    setDraft((current) => (current ? { ...current, sources: [...(current.sources ?? []), source] } : current));
+    setDraft((current) =>
+      current
+        ? {
+            ...current,
+            sources:
+              source.type === 'screenshot'
+                ? [...(current.sources ?? []).filter((entry) => entry.type !== 'screenshot'), source]
+                : [...(current.sources ?? []), source],
+          }
+        : current,
+    );
   }, []);
 
   const collectionId = collection.id;
@@ -158,16 +167,30 @@ export function useThreads({ collection, channel, onError }: UseThreadsOptions) 
       const current = draftRef.current;
       if (!current || !body.trim()) return false;
       try {
-        const sources = [...new TargetEvidence(current.anchor).sources(), ...(current.sources ?? []), ...attachments];
+        const replacesScreenshot = attachments.some((source) => source.type === 'screenshot');
+        const sources = [
+          ...(current.sources ?? []).filter((source) => !replacesScreenshot || source.type !== 'screenshot'),
+          ...attachments,
+        ];
         const result = current.threadId
           ? await requestCollection(channel, 'addMessage', {
               collectionId,
               threadId: current.threadId,
-              message: { author: 'user', body: body.trim(), anchor: current.anchor, sources },
+              message: {
+                author: 'user',
+                body: body.trim(),
+                anchor: current.anchor,
+                ...(sources.length ? { sources } : {}),
+              },
             })
           : await requestCollection(channel, 'addThread', {
               collectionId,
-              thread: { author: 'user', body: body.trim(), anchor: current.anchor, sources },
+              thread: {
+                author: 'user',
+                body: body.trim(),
+                anchor: current.anchor,
+                ...(sources.length ? { sources } : {}),
+              },
             });
         const { thread } = result;
         setPending((list) => [...list.filter((entry) => entry.id !== thread.id), thread]);

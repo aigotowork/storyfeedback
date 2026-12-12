@@ -1,21 +1,15 @@
-import { createApiHandler } from '../api';
-import { createAssetHandler } from '../asset-http';
-import { HTTP_USAGE } from '../usage';
-/**
- * Mounts the collection MCP endpoint on the Storybook dev server. Called from the preset's
- * `experimental_devServer` hook, so it runs inside the dev server process and shares the collection
- * store (and its per-collection locks and change events) with the browser channel. Never opened by a
- * second process: two writers in one collection directory lose writes.
- */
 import type { IncomingMessage, ServerResponse } from 'node:http';
-
 import { isValidHost } from 'storybook/internal/core-server';
 import type { Options } from 'storybook/internal/types';
-
 import packageJson from '../../../package.json' with { type: 'json' };
-import { getCollectionStore } from '../collection-store';
+import { StoryfeedbackService } from '../../application/service';
 import { collectionStoryId } from '../../collection-entry';
-import { storiesFromIndex } from './format';
+import { createApiHandler } from '../api';
+import { createAssetHandler } from '../asset-http';
+import { getCollectionStore } from '../collection-store';
+import { ThreadHttpController } from '../thread-http';
+import { HTTP_USAGE } from '../usage';
+import { storiesFromIndex, type IndexEntry } from './format';
 import { waitForIndexEntry } from './index-wait';
 import { STORYFEEDBACK_MCP_ENDPOINT, createMcpRequestHandler } from './http';
 import type { StoryIndex } from './tools';
@@ -25,12 +19,11 @@ export interface DevServerApp {
   all(path: string, handler: (req: IncomingMessage, res: ServerResponse) => unknown): unknown;
 }
 
-import type { IndexEntry } from './format';
-
 interface StoryIndexGeneratorLike {
   getIndex(): Promise<{ entries: Record<string, IndexEntry> }>;
 }
 
+/** Mount all transports in the dev server, sharing one store and its write locks. */
 export async function registerStoryfeedbackMcp(
   app: DevServerApp,
   options: Options,
@@ -46,35 +39,29 @@ export async function registerStoryfeedbackMcp(
   const store = getCollectionStore({ dir });
   app.all('/storyfeedback/usage', (req, res) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
-      res.writeHead(405, { Allow: 'GET, HEAD' });
-      res.end();
+      res.writeHead(405, { Allow: 'GET, HEAD' }).end();
       return;
     }
     res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
     res.end(req.method === 'HEAD' ? undefined : HTTP_USAGE);
   });
-  const assets = createAssetHandler(store.assets, (host) => isValidHost(host, hostOptions));
+  const assets = createAssetHandler(store.assets);
   app.all('/storyfeedback/assets', assets);
   app.all('/storyfeedback/assets/:id', assets);
+  new ThreadHttpController(new StoryfeedbackService(store, store)).register(app);
+  app.all('/storyfeedback/api', createApiHandler(store));
 
   const index = async () => {
     const generator = (await options.presets.apply<unknown>('storyIndexGenerator')) as StoryIndexGeneratorLike;
     return (await generator.getIndex()).entries;
   };
   const stories = async (): Promise<StoryIndex> => storiesFromIndex(await index());
-  // Storybook picks a new collection file up through its file watcher; wait until the index has it.
   const waitForCollection = async (collectionId: string) => {
     const listed = await waitForIndexEntry(async () => Object.keys(await index()), collectionStoryId(collectionId));
     if (!listed)
       console.warn(`[addon-storyfeedback] MCP: collection "${collectionId}" is not in Storybook's index yet`);
     return listed;
   };
-
-  app.all(
-    '/storyfeedback/api',
-    createApiHandler(store, (host) => isValidHost(host, hostOptions)),
-  );
-
   app.all(
     STORYFEEDBACK_MCP_ENDPOINT,
     createMcpRequestHandler({

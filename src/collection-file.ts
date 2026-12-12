@@ -134,6 +134,7 @@ export const elementTargetSchema = z.object({
   component: z
     .object({
       name: z.string(),
+      tree: z.array(z.string()).max(40).optional(),
       source: z
         .object({ fileName: z.string(), lineNumber: z.number().optional(), columnNumber: z.number().optional() })
         .optional(),

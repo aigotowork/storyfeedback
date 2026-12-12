@@ -189,6 +189,21 @@ await collection
 
 ### HTTP：不使用 Node 客户端时
 
+本地 REST 可直接读取和处理讨论，无需认证或 token，也没有 Origin 拦截：
+
+```sh
+THREADS="$STORYFEEDBACK_URL/storyfeedback/collections/agent-quickstart-review/threads"
+curl -fsS "$THREADS?status=open"
+curl -fsS "$THREADS/$THREAD_ID"
+curl -fsS "$THREADS/$THREAD_ID/messages" -H 'Content-Type: text/plain' --data-binary 'Implemented and verified.'
+curl -fsS -X POST "$THREADS/$THREAD_ID/resolve"
+curl -fsS -X POST "$THREADS/$THREAD_ID/reopen"
+```
+
+详情返回 `{collectionId,thread,actions}`；读取 `thread.messages[].attachments` 中的文件/截图 URL。目标由讨论 anchor 提供；消息仅在目标不同时返回 anchor，空 text、重复目标证据和文档完整 markdown 会省略。创建讨论可 POST 到 `$THREADS`，JSON 为 `{body,author?,anchor?,sources?}`，默认 Agent 作者和集合锚点。resolve/reopen 可附 JSON `{body,author?}`，先回复再转换状态。REST 回复不提供持久重试身份，网络结果不明时先重新读取；需要 requestId 的操作使用下方操作 API。
+
+资源 ID 形如 `1797053269346.png`，本地文件为 `assets/<id>`；不接受历史哈希 ID 或哈希 `.bin` 路径。
+
 ```sh
 curl -fsS "$STORYFEEDBACK_URL/storyfeedback/api" -H 'Content-Type: application/json' \
   -d '{"operation":"get","input":{"id":"agent-quickstart-review"}}'

@@ -2,15 +2,10 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AssetRepository } from '../application/assets';
 import { MAX_ASSET_BYTES } from '../contracts/assets';
 import { StoryfeedbackError } from '../contracts/errors';
-import { originAllowed } from './mcp/http';
 
-export function createAssetHandler(repository: AssetRepository, allowedHost: (host: string) => boolean) {
+export function createAssetHandler(repository: AssetRepository) {
   return async (request: IncomingMessage, response: ServerResponse) => {
     try {
-      if (!originAllowed(request.headers.origin, allowedHost)) {
-        response.writeHead(403).end();
-        return;
-      }
       if (request.method === 'POST' && request.url?.split('?')[0] === '/storyfeedback/assets') {
         const chunks: Buffer[] = [];
         let size = 0;

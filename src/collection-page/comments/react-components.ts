@@ -107,6 +107,18 @@ export function commentComponent(element: Element): ReactComponent | undefined {
   });
 }
 
+/** Local component ancestry, from the outermost owner to the selected element's nearest owner. */
+export function commentComponentTree(element: Element): string[] {
+  return reactComponents(element)
+    .filter((component) => {
+      const file = component.source?.fileName;
+      return file && !file.includes('node_modules') && !file.includes('.storybook/');
+    })
+    .reverse()
+    .map((component) => component.name)
+    .filter((name, index, names) => index === 0 || name !== names[index - 1]);
+}
+
 export function elementUsage(element: Element): SourceLocation | undefined {
   const fiber = fiberOf(element);
   return fiber ? usageOf(fiber) : undefined;

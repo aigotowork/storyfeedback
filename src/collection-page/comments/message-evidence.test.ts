@@ -12,11 +12,11 @@ it('stores file references without embedding binary content', () => {
       mediaType: 'image/png',
       size,
       asset: {
-        id: 'a'.repeat(64),
+        id: '1765514718587.png',
         name: 'design.png',
         mediaType: 'image/png',
         size,
-        location: { type: 'local', path: `assets/${'a'.repeat(64)}.bin` },
+        location: { type: 'local', path: 'assets/1765514718587.png' },
       },
     }).success,
   ).toBe(true);
@@ -57,7 +57,7 @@ it('binds draft screenshot annotations while preserving existing message identit
   const reference = new Reference({
     type: 'screenshot',
     asset: {
-      id: 'a'.repeat(64),
+      id: '1765514718587.png',
       name: 'shot.png',
       mediaType: 'image/png',
       size: 1,

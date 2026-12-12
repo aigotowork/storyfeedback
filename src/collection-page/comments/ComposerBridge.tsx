@@ -63,9 +63,9 @@ export function ComposerBridge({ children }: { children: React.ReactNode }) {
   const copy = async (input: Attachment) => {
     try {
       await navigator.clipboard.writeText(input.comment);
-      setNotice('Context copied.');
-    } catch {
-      setNotice('Could not copy. Check clipboard permissions.');
+      setNotice('Context copied. Paste it into your agent prompt.');
+    } catch (error) {
+      setNotice(error instanceof Error ? `Could not copy: ${error.message}` : 'Could not copy context.');
     }
   };
   return (

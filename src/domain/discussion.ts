@@ -10,7 +10,9 @@ import {
   type MessageInput,
   type TargetIdentityFacts,
 } from '../collection-file';
-import { Reference } from './evidence';
+import { Reference, TargetEvidence } from './evidence';
+import { AssetReference } from '../contracts/assets';
+import type { ThreadAnchorView, ThreadAttachment, ThreadView } from '../contracts/threads';
 
 export type { MessageInput } from '../collection-file';
 
@@ -33,7 +35,7 @@ export class Discussion {
       anchor,
       status: 'open',
       createdAt: at.toISOString(),
-      messages: [Discussion.message(id, input, at)],
+      messages: [Discussion.message(id, input, at, anchor)],
     });
   }
 
@@ -48,7 +50,7 @@ export class Discussion {
   }
 
   append(input: MessageInput, at: Date): { discussion: Discussion; message: Message } {
-    const message = Discussion.message(this.state.id, input, at);
+    const message = Discussion.message(this.state.id, input, at, this.state.anchor);
     return { discussion: Discussion.restore({ ...this.state, messages: [...this.state.messages, message] }), message };
   }
 
@@ -80,7 +82,61 @@ export class Discussion {
     return structuredClone(this.state);
   }
 
-  private static message(threadId: string, input: MessageInput, at: Date): Message {
+  toView(): ThreadView {
+    const state = this.toJSON();
+    return {
+      ...state,
+      anchor: Discussion.anchorView(state.anchor),
+      messages: state.messages.map(({ sources, anchor, ...message }) => {
+        const evidence = new TargetEvidence(anchor ?? state.anchor);
+        const attachments: ThreadAttachment[] = [];
+        for (const source of sources ?? []) {
+          if (evidence.covers(source)) continue;
+          switch (source.type) {
+            case 'screenshot': {
+              const { asset, ...attachment } = source;
+              attachments.push({ ...attachment, url: new AssetReference(asset).url });
+              break;
+            }
+            case 'file': {
+              const { asset, ...attachment } = source;
+              attachments.push({ ...attachment, url: new AssetReference(asset).url });
+              break;
+            }
+            case 'document': {
+              attachments.push({
+                type: 'document',
+                ...(source.file ? { file: source.file } : {}),
+                title: source.title,
+                quote: source.quote,
+                start: source.start,
+                end: source.end,
+              });
+              break;
+            }
+            case 'code':
+              attachments.push(source);
+          }
+        }
+        return {
+          ...message,
+          ...(anchor && JSON.stringify(anchor) !== JSON.stringify(state.anchor)
+            ? { anchor: Discussion.anchorView(anchor) }
+            : {}),
+          ...(attachments.length ? { attachments } : {}),
+        };
+      }),
+    };
+  }
+
+  private static anchorView(anchor: Anchor): ThreadAnchorView {
+    if (anchor.type !== 'element' || anchor.target.text !== '') return anchor;
+    const target = { ...anchor.target } as Omit<typeof anchor.target, 'text'> & { text?: string };
+    delete target.text;
+    return { ...anchor, target };
+  }
+
+  private static message(threadId: string, input: MessageInput, at: Date, anchor: Anchor): Message {
     const id = createId('message');
     const sources = input.sources?.map((source) => new Reference(source).bind(threadId, id));
     return messageSchema.parse({
@@ -88,7 +144,7 @@ export class Discussion {
       author: input.author,
       body: input.body,
       createdAt: at.toISOString(),
-      ...(input.anchor ? { anchor: input.anchor } : {}),
+      ...(input.anchor && JSON.stringify(input.anchor) !== JSON.stringify(anchor) ? { anchor: input.anchor } : {}),
       ...(sources ? { sources } : {}),
     });
   }
